@@ -810,33 +810,11 @@
 
         const data = await response.json();
 
-        if (!response.ok || !data.success) {
-          if (data.message && (data.message.includes('buffering timed out') || data.message.includes('MongoDB'))) {
-            const isFarmer = role === "farmer";
-            const userName = enteredName || (isFarmer ? "Thanush Kunder" : "Customer User");
-            const fallbackUser = {
-              id: "usr_" + Date.now(),
-              name: userName,
-              role: isFarmer ? "generator" : "utilizer",
-              label: isFarmer ? `🌾 Farmer (${userName})` : `🛒 Customer (${userName})`,
-              location: isFarmer ? "Mandya, Karnataka" : "Mysore, Karnataka",
-              lat: isFarmer ? 12.5242 : 12.2958,
-              lng: isFarmer ? 76.8958 : 76.6394,
-              phone: identifier,
-              email: identifier.includes("@") ? identifier : `${identifier}@agricycle.in`
-            };
-            localStorage.setItem("agricycle_active_user", JSON.stringify(fallbackUser));
-            localStorage.setItem("agricycle_token", "dev_token_" + Date.now());
-            showToast(`Signed in successfully! Welcome, ${userName}.`, "success");
-            setTimeout(() => {
-              window.location.href = isFarmer ? "dashboard.html" : "home.html";
-            }, 600);
-            return;
-          }
-
+        if (!response.ok || !data.success || !data.token) {
+          localStorage.removeItem("agricycle_token");
           signInBtn.disabled = false;
           signInBtn.textContent = "Sign In ↗";
-          showToast(data.message || "Invalid credentials. Please verify your password.", "error");
+          showToast(data.message || "Invalid credentials. Please verify your email and password.", "error");
           pwdInput.focus();
           pwdInput.classList.add("shake-error");
           setTimeout(() => pwdInput.classList.remove("shake-error"), 500);
@@ -868,26 +846,11 @@
         }, 600);
 
       } catch (err) {
-        console.warn("Backend authentication offline, continuing in local mode:", err);
-        const isFarmer = role === "farmer";
-        const userName = enteredName || (isFarmer ? "Thanush Kunder" : "Customer User");
-        const fallbackUser = {
-          id: "usr_" + Date.now(),
-          name: userName,
-          role: isFarmer ? "generator" : "utilizer",
-          label: isFarmer ? `🌾 Farmer (${userName})` : `🛒 Customer (${userName})`,
-          location: isFarmer ? "Mandya, Karnataka" : "Mysore, Karnataka",
-          lat: isFarmer ? 12.5242 : 12.2958,
-          lng: isFarmer ? 76.8958 : 76.6394,
-          phone: identifier,
-          email: identifier.includes("@") ? identifier : `${identifier}@agricycle.in`
-        };
-        localStorage.setItem("agricycle_active_user", JSON.stringify(fallbackUser));
-        localStorage.setItem("agricycle_token", "dev_token_" + Date.now());
-        showToast(`Welcome, ${userName}! Signed in successfully.`, "success");
-        setTimeout(() => {
-          window.location.href = isFarmer ? "dashboard.html" : "home.html";
-        }, 600);
+        console.warn("Backend authentication request failed:", err);
+        localStorage.removeItem("agricycle_token");
+        signInBtn.disabled = false;
+        signInBtn.textContent = "Sign In ↗";
+        showToast("Cannot reach the AgriCycle backend server. Please ensure the backend is running and try again.", "error");
       }
     }
 

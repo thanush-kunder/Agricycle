@@ -61,6 +61,35 @@ if (typeof window.getAgriCycleAiApiBase !== "function") {
   };
 }
 
+/**
+ * Returns a structurally valid JWT token from localStorage, automatically purging
+ * legacy dummy tokens (e.g., "dev_token_...") that trigger "jwt malformed" errors.
+ */
+window.getValidAgriCycleToken = function() {
+  try {
+    const token = localStorage.getItem("agricycle_token");
+    if (!token) return null;
+    const trimmed = String(token).trim();
+    const isJwtFormat = /^[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+$/.test(trimmed);
+    if (!isJwtFormat) {
+      localStorage.removeItem("agricycle_token");
+      return null;
+    }
+    return trimmed;
+  } catch (_) {
+    return null;
+  }
+};
+// Clean up any stale dummy token immediately on page load
+window.getValidAgriCycleToken();
+
+function getJsonAuthHeaders() {
+  const token = window.getValidAgriCycleToken();
+  return token
+    ? { "Content-Type": "application/json", "Authorization": `Bearer ${token}` }
+    : { "Content-Type": "application/json" };
+}
+
 // ==========================================================================
 // 1. Initial Mock & Persistent Data
 // ==========================================================================
@@ -891,7 +920,7 @@ function setupRequestModal() {
     // Optional sync with backend if running
     fetch(`${window.getAgriCycleApiBase()}/api/exchanges`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: getJsonAuthHeaders(),
       body: JSON.stringify({
         listingId: activeListingForModal.id,
         quantityKg: requestedQty,
@@ -1756,7 +1785,7 @@ function initListWasteForm() {
     // Optional POST to backend API
     fetch(`${window.getAgriCycleApiBase()}/api/listings`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: getJsonAuthHeaders(),
       body: JSON.stringify({
         title: `${newListing.name} Batch`,
         wasteType: newListing.name,
@@ -1855,10 +1884,7 @@ function initListWasteForm() {
       if (flowBar) flowBar.style.width = "65%";
       const resp = await fetch(`${window.getAgriCycleApiBase()}/api/waste-analysis/analyze-image`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(localStorage.getItem("agricycle_token") ? { "Authorization": `Bearer ${localStorage.getItem("agricycle_token")}` } : {})
-        },
+        headers: getJsonAuthHeaders(),
         body: JSON.stringify({
           imageBase64: photoToUse.startsWith("data:") ? photoToUse : "",
           imageUrl: photoToUse.startsWith("http") ? photoToUse : ""
@@ -1987,10 +2013,7 @@ function initListWasteForm() {
     try {
       const resp = await fetch(`${window.getAgriCycleApiBase()}/api/waste-analysis/assess`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(localStorage.getItem("agricycle_token") ? { "Authorization": `Bearer ${localStorage.getItem("agricycle_token")}` } : {})
-        },
+        headers: getJsonAuthHeaders(),
         body: JSON.stringify({
           wasteCategory: category,
           quantityKg: qty,
@@ -2179,10 +2202,7 @@ function initListWasteForm() {
     if (report._id || report.id) {
       fetch(`${window.getAgriCycleApiBase()}/api/waste-analysis/${report._id || report.id}/publish-listing`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(localStorage.getItem("agricycle_token") ? { "Authorization": `Bearer ${localStorage.getItem("agricycle_token")}` } : {})
-        },
+        headers: getJsonAuthHeaders(),
         body: JSON.stringify({
           pricePerKg: report.valuation.estimatedPricePerKg,
           type: "Sell"

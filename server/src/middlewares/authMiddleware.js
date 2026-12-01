@@ -73,3 +73,35 @@ export const authorize = (...roles) => {
     next();
   };
 };
+
+/**
+ * Optional authentication middleware: attaches req.user when a valid Bearer token is provided,
+ * and allows guest access when no token or an invalid token is supplied.
+ */
+export const optionalAuth = async (req, res, next) => {
+  const authHeader = req.headers?.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer')) {
+    return next();
+  }
+
+  try {
+    const token = authHeader.split(' ')[1];
+    if (!token) return next();
+
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'agricycle_default_secret_dev');
+
+    if (isDBConnected()) {
+      try {
+        req.user = await User.findById(decoded.id).select('-password');
+      } catch (_) {}
+    }
+
+    if (!req.user) {
+      req.user = memoryStore.users.find(u => String(u._id) === String(decoded.id));
+    }
+  } catch (_) {
+    // Guest fallback when optional token is invalid or expired
+  }
+
+  return next();
+};
