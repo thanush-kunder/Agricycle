@@ -56,9 +56,23 @@ CATEGORY_ALIASES = {
     "cotton biomass": "Cotton Stalk",
 }
 
+INVALID_IMAGE_CATEGORY = "Non-Agricultural / Invalid Image"
+NON_AGRICULTURAL_TERMS = (
+    "non-agricultural",
+    "non agricultural",
+    "not agricultural",
+    "not crop residue",
+    "invalid image",
+    "unrelated",
+    "not biomass",
+)
+
+
 def normalize_category(detected_name: str) -> str:
     """Normalize detected category name to official AgriCycle taxonomy."""
     clean = (detected_name or "").strip().lower()
+    if any(term in clean for term in NON_AGRICULTURAL_TERMS):
+        return INVALID_IMAGE_CATEGORY
     for alias, official in CATEGORY_ALIASES.items():
         if alias in clean:
             return official
@@ -195,24 +209,40 @@ def analyze_with_gemini_vision(
         logger.info("GEMINI_API_KEY not configured. Falling back to local Computer Vision heuristic.")
         return analyze_with_heuristic_cv(image_bytes, filename)
 
-    # Determine MIME type from image bytes header
+    # Downscale oversized images cleanly to <= 1024px to keep payload compact and fast
     mime_type = "image/jpeg"
-    if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-        mime_type = "image/png"
-    elif image_bytes.startswith(b"RIFF") and b"WEBP" in image_bytes[:16]:
-        mime_type = "image/webp"
+    payload_bytes = image_bytes
+    try:
+        img_obj = Image.open(io.BytesIO(image_bytes))
+        if max(img_obj.size) > 1024 or img_obj.format not in ("JPEG", "PNG", "WEBP"):
+            img_obj = img_obj.convert("RGB")
+            img_obj.thumbnail((1024, 1024))
+            buf = io.BytesIO()
+            img_obj.save(buf, format="JPEG", quality=88)
+            payload_bytes = buf.getvalue()
+            mime_type = "image/jpeg"
+        elif image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            mime_type = "image/png"
+        elif image_bytes.startswith(b"RIFF") and b"WEBP" in image_bytes[:16]:
+            mime_type = "image/webp"
+    except Exception:
+        if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            mime_type = "image/png"
+        elif image_bytes.startswith(b"RIFF") and b"WEBP" in image_bytes[:16]:
+            mime_type = "image/webp"
 
-    base64_image = base64.b64encode(image_bytes).decode("utf-8")
+    base64_image = base64.b64encode(payload_bytes).decode("utf-8")
 
     prompt_instruction = (
         "You are an expert agricultural biomass inspector and circular economy specialist for AgriCycle.\n"
         "Analyze this agricultural waste/crop residue image carefully.\n\n"
         "CRITICAL RULES:\n"
-        "1. Never guess or claim to accurately measure internal moisture, chemical content, or internal rot from an image alone.\n"
-        "2. Only report VISIBLE surface physical characteristics.\n"
-        "3. Identify the crop residue from these supported categories: "
+        "1. First verify that this image genuinely depicts agricultural crop residue or post-harvest biomass (not random objects, people, buildings, food dishes, plastic/metal trash, solid colors, screenshots, or drawings).\n"
+        f"2. If it is NOT genuine agricultural crop residue, set \"waste_type\" to \"{INVALID_IMAGE_CATEGORY}\", set \"preliminary_grade\" to \"C\", and explain why in \"warnings\".\n"
+        "3. Never guess or claim to accurately measure internal moisture, chemical content, or internal rot from an image alone — only report VISIBLE surface physical characteristics.\n"
+        "4. Otherwise identify the crop residue from these supported categories: "
         f"{', '.join(SUPPORTED_CATEGORIES)}.\n"
-        "4. Return ONLY a valid JSON object matching the exact schema below, without Markdown code fences, backticks, or other text.\n\n"
+        "5. Return ONLY a valid JSON object matching the exact schema below, without Markdown code fences, backticks, or other text.\n\n"
         "JSON SCHEMA:\n"
         "{\n"
         '  "waste_type": "string (one of the supported categories or closest match)",\n'
@@ -266,7 +296,7 @@ def analyze_with_gemini_vision(
             method="POST",
         )
 
-        with urllib.request.urlopen(req, timeout=12) as response:
+        with urllib.request.urlopen(req, timeout=25) as response:
             res_body = response.read().decode("utf-8")
             res_json = json.loads(res_body)
 
