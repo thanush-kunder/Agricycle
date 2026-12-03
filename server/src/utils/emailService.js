@@ -191,6 +191,62 @@ const getWelcomeEmailHtml = ({ name, email, role, organization }) => {
 };
 
 /**
+ * Shared email delivery helper:
+ * - Uses configured Gmail/SMTP credentials when EMAIL_USER & EMAIL_PASS are set in server/.env.
+ * - Otherwise uses Ethereal test SMTP (when online) so a real preview link is generated without failing.
+ */
+async function deliverEmail({ to, subject, text, html, label = 'Email' }) {
+  const from = process.env.EMAIL_FROM || `"AgriCycle Exchange" <${process.env.EMAIL_USER || 'no-reply@agricycle.in'}>`;
+
+  if (isEmailConfigured()) {
+    try {
+      const transporter = createTransporter();
+      const info = await transporter.sendMail({ from, to, subject, text, html });
+      console.log(`[Email Service] ✅ ${label} delivered to ${to} (MessageId: ${info.messageId})`);
+      return { success: true, delivered: true, messageId: info.messageId };
+    } catch (error) {
+      console.error(`[Email Service] ⚠️ Failed to deliver ${label} to ${to}:`, error.message);
+      return { success: false, delivered: false, error: error.message };
+    }
+  }
+
+  // Fallback to Ethereal test inbox when real SMTP credentials are not configured
+  try {
+    const testAccount = await Promise.race([
+      nodemailer.createTestAccount(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Ethereal timeout')), 3500)),
+    ]);
+    const etherealTransporter = nodemailer.createTransport({
+      host: testAccount.smtp.host,
+      port: testAccount.smtp.port,
+      secure: testAccount.smtp.secure,
+      auth: { user: testAccount.user, pass: testAccount.pass },
+    });
+    const info = await Promise.race([
+      etherealTransporter.sendMail({ from, to, subject, text, html }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Ethereal send timeout')), 3500)),
+    ]);
+    const previewUrl = nodemailer.getTestMessageUrl(info);
+    console.log(`[Email Service] 📧 ${label} sent to Ethereal test inbox for ${to}: ${previewUrl}`);
+    return {
+      success: true,
+      delivered: false,
+      simulated: true,
+      previewUrl,
+      message: 'SMTP not configured in server/.env; sent to Ethereal test preview.',
+    };
+  } catch (err) {
+    console.log(`[Email Service] 📧 ${label} prepared for ${to} (SMTP not configured in server/.env: ${err.message})`);
+    return {
+      success: true,
+      delivered: false,
+      simulated: true,
+      message: 'Email prepared (configure EMAIL_USER and EMAIL_PASS in server/.env for real inbox delivery).',
+    };
+  }
+}
+
+/**
  * Send Welcome Email to a newly registered user
  * @param {Object} user User data containing name, email, role, organization
  * @returns {Promise<Object>} Status of the email dispatch
@@ -201,49 +257,42 @@ export const sendWelcomeEmail = async (user) => {
     return { success: false, reason: 'missing_email' };
   }
 
-  // If email is simulated phone handle (e.g. 9876543210@agricycle.in without real inbox)
-  const isSyntheticPhoneEmail = user.email.endsWith('@agricycle.in') && !user.phone;
-
-  const mailOptions = {
-    from: process.env.EMAIL_FROM || `"AgriCycle Exchange" <${process.env.EMAIL_USER || 'no-reply@agricycle.in'}>`,
+  return deliverEmail({
     to: user.email,
     subject: '🌾 Welcome to AgriCycle – Your Account is Active!',
-    text: `Hello ${user.name},\n\nWelcome to AgriCycle! Turning Agricultural Waste into Worth.\n\nYour account has been registered as ${user.role}.\nYou can now log in and monetize crop residues or browse listings near you.\n\nDashboard: http://localhost:5000/home.html\n\nBest regards,\nThe AgriCycle Team`,
+    text: `Hello ${user.name},\n\nWelcome to AgriCycle! Turning Agricultural Waste into Worth.\n\nYour account has been registered as ${user.role}.\nYou can now log in anytime with your email (${user.email}) and password.\n\nBest regards,\nThe AgriCycle Team`,
     html: getWelcomeEmailHtml(user),
-  };
+    label: 'Welcome email',
+  });
+};
 
-  if (!isEmailConfigured()) {
-    console.log(`\n================================================================`);
-    console.log(`[Email Service] 📧 Welcome email generated for: ${user.email}`);
-    console.log(`[Email Service] Recipient: ${user.name} (${user.role})`);
-    console.log(`[Email Service] Subject: ${mailOptions.subject}`);
-    console.log(`[Email Service] ℹ️ Note: Real SMTP credentials (EMAIL_USER / EMAIL_PASS) are not yet configured in server/.env.`);
-    console.log(`[Email Service] As soon as you add your Gmail and App Password, emails will be delivered directly to the user's inbox!`);
-    console.log(`================================================================\n`);
-    return {
-      success: true,
-      delivered: false,
-      simulated: true,
-      message: 'Email prepared (SMTP pending configuration in .env)',
-    };
+/**
+ * Send 6-digit verification code for password reset
+ */
+export const sendPasswordResetCodeEmail = async (user, code) => {
+  if (!user || !user.email) {
+    return { success: false, reason: 'missing_email' };
   }
-
-  try {
-    const transporter = createTransporter();
-    const info = await transporter.sendMail(mailOptions);
-    console.log(`[Email Service] ✅ Welcome email delivered successfully to ${user.email} (MessageId: ${info.messageId})`);
-    return {
-      success: true,
-      delivered: true,
-      messageId: info.messageId,
-    };
-  } catch (error) {
-    console.error(`[Email Service] ⚠️ Failed to deliver email to ${user.email}:`, error.message);
-    // We return success: false for delivery, but do NOT throw so registration flow is never blocked
-    return {
-      success: false,
-      delivered: false,
-      error: error.message,
-    };
-  }
+  const html = `
+    <div style="font-family:Segoe UI,Arial,sans-serif;max-width:520px;margin:20px auto;border:1px solid #dbe6d1;border-radius:12px;overflow:hidden;background:#fff">
+      <div style="background:#1b3d17;color:#fff;padding:22px;text-align:center">
+        <h2 style="margin:0">🔐 AgriCycle Password Reset</h2>
+      </div>
+      <div style="padding:24px;color:#24331e">
+        <p>Hello <strong>${user.name || 'User'}</strong>,</p>
+        <p>Use the 6-digit verification code below to reset your AgriCycle password. This code expires in <strong>15 minutes</strong>.</p>
+        <div style="margin:20px 0;padding:16px;background:#f1f7eb;border:1px dashed #2e6b26;border-radius:10px;text-align:center;font-size:28px;font-weight:800;letter-spacing:6px;color:#1b3d17">
+          ${code}
+        </div>
+        <p style="font-size:12.5px;color:#6b7b66">If you did not request a password reset, you can safely ignore this email.</p>
+      </div>
+    </div>
+  `;
+  return deliverEmail({
+    to: user.email,
+    subject: `🔐 Your AgriCycle Verification Code: ${code}`,
+    text: `Hello ${user.name || 'User'},\n\nYour AgriCycle password reset verification code is: ${code}\nThis code expires in 15 minutes.\n`,
+    html,
+    label: 'Password reset code email',
+  });
 };

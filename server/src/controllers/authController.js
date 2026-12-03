@@ -3,8 +3,7 @@ import bcrypt from 'bcryptjs';
 import User from '../models/User.js';
 import { isDBConnected } from '../config/db.js';
 import { memoryStore, persistMemoryStore } from '../utils/memoryStore.js';
-import { sendWelcomeEmail, isEmailConfigured } from '../utils/emailService.js';
-import nodemailer from 'nodemailer';
+import { sendWelcomeEmail, sendPasswordResetCodeEmail } from '../utils/emailService.js';
 
 /**
  * Generate JSON Web Token
@@ -76,17 +75,11 @@ export const registerUser = async (req, res) => {
           welcomeEmailSent: false,
         });
 
-        // Send welcome email on first sign-up (async, non-blocking)
-        sendWelcomeEmail(user)
-          .then(async (res) => {
-            if (res && res.success) {
-              user.welcomeEmailSent = true;
-              await user.save();
-            }
-          })
-          .catch((err) => {
-            console.error('Welcome email dispatch error:', err.message);
-          });
+        const emailStatus = await sendWelcomeEmail(user);
+        if (emailStatus && (emailStatus.delivered || emailStatus.simulated)) {
+          user.welcomeEmailSent = true;
+          await user.save();
+        }
 
         const token = generateToken(user._id);
 
@@ -94,6 +87,7 @@ export const registerUser = async (req, res) => {
           success: true,
           message: 'User registered successfully',
           token,
+          emailStatus,
           user: {
             _id: user._id,
             name: user.name,
@@ -139,24 +133,20 @@ export const registerUser = async (req, res) => {
       },
     };
     memoryStore.users.push(newUser);
-    persistMemoryStore();
 
-    // Send welcome email on first sign-up (memory store fallback)
-    sendWelcomeEmail(newUser)
-      .then((res) => {
-        if (res && res.success) {
-          newUser.welcomeEmailSent = true;
-        }
-      })
-      .catch((err) => {
-        console.error('Welcome email dispatch error (memory):', err.message);
-      });
+    // Send welcome email on sign-up
+    const emailStatus = await sendWelcomeEmail(newUser);
+    if (emailStatus && (emailStatus.delivered || emailStatus.simulated)) {
+      newUser.welcomeEmailSent = true;
+    }
+    persistMemoryStore();
 
     const token = generateToken(newUser._id);
     return res.status(201).json({
       success: true,
       message: 'User registered successfully',
       token,
+      emailStatus,
       user: {
         _id: newUser._id,
         name: newUser.name,
@@ -222,40 +212,16 @@ export const loginUser = async (req, res) => {
         const uPhoneDigits = (u.phone || '').replace(/[^0-9]/g, '');
         return (
           u.email.toLowerCase() === trimmedInput.toLowerCase() ||
-          u.email.toLowerCase() === `${cleanDigits}@agricycle.in` ||
-          (cleanDigits && (uPhoneDigits === cleanDigits || uPhoneDigits.endsWith(cleanDigits))) ||
-          (u.name && u.name.toLowerCase() === trimmedInput.toLowerCase())
+          (cleanDigits && (uPhoneDigits === cleanDigits || uPhoneDigits.endsWith(cleanDigits)))
         );
       });
     }
 
-    // Dynamic auto-provisioning for testing if MongoDB is offline
-    if (!user && !isDBConnected()) {
-      const isCustomer = trimmedInput.toLowerCase().includes('customer') || trimmedInput.toLowerCase().includes('utilizer');
-      const isFarmer = !isCustomer;
-      user = {
-        _id: 'usr_' + Date.now(),
-        name: trimmedInput.includes('@') ? trimmedInput.split('@')[0] : (cleanDigits ? `User (${cleanDigits})` : trimmedInput),
-        email: trimmedInput.includes('@') ? trimmedInput.toLowerCase() : `${cleanDigits || 'user'}@agricycle.in`,
-        phone: cleanDigits || trimmedInput,
-        role: isFarmer ? 'generator' : 'utilizer',
-        organization: isFarmer ? 'AgriCycle Farmer Network' : 'AgriCycle Agro Utilizer',
-        location: {
-          address: isFarmer ? 'Mandya, Karnataka' : 'Mysore, Karnataka',
-          lat: isFarmer ? 12.5242 : 12.2958,
-          lng: isFarmer ? 76.8958 : 76.6394,
-        },
-        createdAt: new Date().toISOString(),
-        matchPassword: async () => true,
-      };
-      memoryStore.users.push(user);
-      persistMemoryStore();
-    }
-
+    // Strict authentication: users MUST create an account before signing in
     if (!user) {
       return res.status(401).json({
         success: false,
-        message: 'Invalid email or password',
+        message: 'No account found with that email. Please create an account first.',
       });
     }
 
@@ -414,7 +380,7 @@ export const updateProfile = async (req, res) => {
 };
 
 /**
- * @desc    Request password reset token (sends email if SMTP configured, else returns dev token)
+ * @desc    Send a 6-digit password reset verification code to the user's email
  * @route   POST /api/auth/forgot-password
  * @access  Public
  */
@@ -426,9 +392,11 @@ export const forgotPassword = async (req, res) => {
     }
 
     let user = null;
+    let isMongoUser = false;
     if (isDBConnected()) {
       try {
-        user = await User.findOne({ email });
+        user = await User.findOne({ email }).select('+resetCode +resetCodeExpires');
+        if (user) isMongoUser = true;
       } catch (_) {}
     }
     if (!user) {
@@ -439,40 +407,27 @@ export const forgotPassword = async (req, res) => {
       return res.status(404).json({ success: false, message: 'No account found with that email address' });
     }
 
-    const resetToken = jwt.sign(
-      { id: user._id, purpose: 'password_reset' },
-      process.env.JWT_SECRET || 'agricycle_default_secret_dev',
-      { expiresIn: '15m' }
-    );
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
-    if (isEmailConfigured()) {
-      try {
-        const transporter = nodemailer.createTransport({
-          host: process.env.EMAIL_HOST || 'smtp.gmail.com',
-          port: parseInt(process.env.EMAIL_PORT || '587', 10),
-          secure: parseInt(process.env.EMAIL_PORT || '587', 10) === 465,
-          auth: { user: process.env.EMAIL_USER, pass: process.env.EMAIL_PASS },
-          tls: { rejectUnauthorized: false },
-        });
-        await transporter.sendMail({
-          from: `"AgriCycle" <${process.env.EMAIL_USER}>`,
-          to: user.email,
-          subject: 'AgriCycle Password Reset Code',
-          text: `Use this reset token within 15 minutes to set a new password: ${resetToken}`,
-        });
-        return res.status(200).json({
-          success: true,
-          message: `Password reset instructions sent to ${user.email}`,
-        });
-      } catch (mailErr) {
-        console.warn('Reset email failed, providing dev reset token:', mailErr.message);
-      }
+    user.resetCode = code;
+    user.resetCodeExpires = expiresAt.toISOString();
+
+    if (isMongoUser && typeof user.save === 'function') {
+      await user.save();
+    } else {
+      persistMemoryStore();
     }
+
+    const emailStatus = await sendPasswordResetCodeEmail(user, code);
 
     return res.status(200).json({
       success: true,
-      message: `Reset token generated for ${user.email} (SMTP not configured — use the token below to complete reset).`,
-      resetToken,
+      message: emailStatus.delivered
+        ? `6-digit verification code sent to ${user.email}`
+        : `Verification code generated for ${user.email}.`,
+      emailStatus,
+      ...(emailStatus.delivered || process.env.NODE_ENV === 'production' ? {} : { devCode: code }),
     });
   } catch (error) {
     console.error('Forgot password error:', error);
@@ -481,53 +436,98 @@ export const forgotPassword = async (req, res) => {
 };
 
 /**
- * @desc    Reset password using valid reset token
+ * @desc    Verify 6-digit code and reset user's password
  * @route   POST /api/auth/reset-password
  * @access  Public
  */
 export const resetPassword = async (req, res) => {
   try {
-    const { token, newPassword } = req.body;
-    if (!token || !newPassword || String(newPassword).length < 6) {
+    const { email, code, token, newPassword } = req.body;
+    if (!newPassword || String(newPassword).length < 6) {
       return res.status(400).json({
         success: false,
-        message: 'Please provide a valid reset token and a new password (min 6 characters)',
+        message: 'New password must be at least 6 characters long',
       });
     }
 
-    const decoded = jwt.verify(
-      String(token).trim(),
-      process.env.JWT_SECRET || 'agricycle_default_secret_dev'
-    );
-    if (decoded.purpose !== 'password_reset') {
-      return res.status(400).json({ success: false, message: 'Invalid reset token' });
-    }
-
-    if (isDBConnected()) {
-      try {
+    // Legacy JWT token support if provided
+    if (token && !code) {
+      const decoded = jwt.verify(
+        String(token).trim(),
+        process.env.JWT_SECRET || 'agricycle_default_secret_dev'
+      );
+      if (decoded.purpose !== 'password_reset') {
+        return res.status(400).json({ success: false, message: 'Invalid reset token' });
+      }
+      if (isDBConnected()) {
         const dbUser = await User.findById(decoded.id).select('+password');
         if (dbUser) {
           dbUser.password = String(newPassword);
           await dbUser.save();
           return res.status(200).json({ success: true, message: 'Password updated successfully' });
         }
+      }
+      const memUser = memoryStore.users.find(u => String(u._id) === String(decoded.id));
+      if (!memUser) return res.status(404).json({ success: false, message: 'User not found' });
+      const salt = await bcrypt.genSalt(10);
+      memUser.password = await bcrypt.hash(String(newPassword), salt);
+      memUser.matchPassword = async function (pwd) {
+        return await bcrypt.compare(pwd, this.password);
+      };
+      persistMemoryStore();
+      return res.status(200).json({ success: true, message: 'Password updated successfully' });
+    }
+
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    const cleanCode = String(code || '').trim();
+    if (!normalizedEmail || !cleanCode) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide your email and 6-digit verification code',
+      });
+    }
+
+    let user = null;
+    let isMongoUser = false;
+    if (isDBConnected()) {
+      try {
+        user = await User.findOne({ email: normalizedEmail }).select('+password +resetCode +resetCodeExpires');
+        if (user) isMongoUser = true;
       } catch (_) {}
     }
-
-    const memUser = memoryStore.users.find(u => String(u._id) === String(decoded.id));
-    if (!memUser) {
-      return res.status(404).json({ success: false, message: 'User not found' });
+    if (!user) {
+      user = memoryStore.users.find(u => u.email.toLowerCase() === normalizedEmail);
     }
-    const salt = await bcrypt.genSalt(10);
-    memUser.password = await bcrypt.hash(String(newPassword), salt);
-    memUser.matchPassword = async function (pwd) {
-      return await bcrypt.compare(pwd, this.password);
-    };
-    persistMemoryStore();
 
-    return res.status(200).json({ success: true, message: 'Password updated successfully' });
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'No account found with that email' });
+    }
+    if (!user.resetCode || user.resetCode !== cleanCode) {
+      return res.status(400).json({ success: false, message: 'Invalid verification code' });
+    }
+    if (!user.resetCodeExpires || new Date(user.resetCodeExpires) <= new Date()) {
+      return res.status(400).json({ success: false, message: 'Verification code has expired. Please request a new one.' });
+    }
+
+    if (isMongoUser && typeof user.save === 'function') {
+      user.password = String(newPassword);
+      user.resetCode = undefined;
+      user.resetCodeExpires = undefined;
+      await user.save();
+    } else {
+      const salt = await bcrypt.genSalt(10);
+      user.password = await bcrypt.hash(String(newPassword), salt);
+      user.resetCode = undefined;
+      user.resetCodeExpires = undefined;
+      user.matchPassword = async function (pwd) {
+        return await bcrypt.compare(pwd, this.password);
+      };
+      persistMemoryStore();
+    }
+
+    return res.status(200).json({ success: true, message: 'Password updated successfully! You can now sign in.' });
   } catch (error) {
-    return res.status(400).json({ success: false, message: 'Reset token is invalid or expired' });
+    return res.status(400).json({ success: false, message: 'Could not verify code or reset password' });
   }
 };
 

@@ -58,6 +58,14 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    resetCode: {
+      type: String,
+      select: false,
+    },
+    resetCodeExpires: {
+      type: Date,
+      select: false,
+    },
   },
   {
     timestamps: true,

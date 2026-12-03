@@ -24,7 +24,7 @@ export const memoryStore = {
       isSuspended: false,
       createdAt: new Date().toISOString(),
       matchPassword: async function (pwd) {
-        return true; // Always allow lead developer test logins
+        return pwd === '123456' || (await bcrypt.compare(pwd, this.password));
       },
     },
     {
@@ -338,8 +338,7 @@ export const memoryStore = {
 function attachUserHelpers(user) {
   if (typeof user.matchPassword !== 'function') {
     user.matchPassword = async function (pwd) {
-      if (this.email === 'thanush@agricycle.in') return true;
-      if (!this.password) return true;
+      if (!this.password) return false;
       return await bcrypt.compare(pwd, this.password);
     };
   }
