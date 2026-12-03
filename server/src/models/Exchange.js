@@ -30,11 +30,25 @@ const exchangeSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+    proposedPricePerKg: {
+      type: Number,
+      min: 0,
+    },
     totalAmount: {
       type: Number,
       default: 0,
       min: 0,
     },
+    messages: [
+      {
+        senderId: { type: String },
+        senderName: { type: String },
+        senderRole: { type: String },
+        text: { type: String, trim: true, maxlength: 1000 },
+        proposedPricePerKg: { type: Number, min: 0 },
+        createdAt: { type: Date, default: Date.now },
+      },
+    ],
     status: {
       type: String,
       enum: {

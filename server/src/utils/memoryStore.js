@@ -1,8 +1,13 @@
 import bcrypt from 'bcryptjs';
+import fs from 'fs';
+import path from 'path';
 
 const defaultPasswordHash = bcrypt.hashSync('farmer123', 10);
 const customerPasswordHash = bcrypt.hashSync('customer123', 10);
 const leadPasswordHash = bcrypt.hashSync('123456', 10);
+const adminPasswordHash = bcrypt.hashSync('admin123', 10);
+
+let persistenceFilePath = null;
 
 export const memoryStore = {
   users: [
@@ -15,6 +20,8 @@ export const memoryStore = {
       role: 'generator',
       organization: 'AgriCycle Lead Team',
       location: { address: 'Mandya, Karnataka', lat: 12.5242, lng: 76.8958 },
+      isVerified: true,
+      isSuspended: false,
       createdAt: new Date().toISOString(),
       matchPassword: async function (pwd) {
         return true; // Always allow lead developer test logins
@@ -29,6 +36,8 @@ export const memoryStore = {
       role: 'generator',
       organization: 'Mandya Organic Farm',
       location: { address: 'Mandya, Karnataka', lat: 12.5242, lng: 76.8958 },
+      isVerified: true,
+      isSuspended: false,
       createdAt: new Date().toISOString(),
       matchPassword: async function (pwd) {
         return pwd === 'farmer123' || (await bcrypt.compare(pwd, this.password));
@@ -43,9 +52,27 @@ export const memoryStore = {
       role: 'utilizer',
       organization: 'Karnataka Agro Industries',
       location: { address: 'Mysore, Karnataka', lat: 12.2958, lng: 76.6394 },
+      isVerified: true,
+      isSuspended: false,
       createdAt: new Date().toISOString(),
       matchPassword: async function (pwd) {
         return pwd === 'customer123' || (await bcrypt.compare(pwd, this.password));
+      },
+    },
+    {
+      _id: '6614a0000000000000000004',
+      name: 'Platform Admin',
+      email: 'admin@agricycle.in',
+      phone: '9900011223',
+      password: adminPasswordHash,
+      role: 'admin',
+      organization: 'AgriCycle Governance',
+      location: { address: 'Bengaluru, Karnataka', lat: 12.9716, lng: 77.5946 },
+      isVerified: true,
+      isSuspended: false,
+      createdAt: new Date().toISOString(),
+      matchPassword: async function (pwd) {
+        return pwd === 'admin123' || (await bcrypt.compare(pwd, this.password));
       },
     },
   ],
@@ -181,7 +208,55 @@ export const memoryStore = {
       createdAt: new Date('2026-11-05').toISOString(),
     },
   ],
-  exchanges: [],
+  exchanges: [
+    {
+      _id: '6614d0000000000000000001',
+      listing: '6614b0000000000000000001',
+      generator: '6614a0000000000000000002',
+      utilizer: '6614a0000000000000000003',
+      quantityKg: 300,
+      unitPrice: 1.5,
+      totalAmount: 450,
+      status: 'pending',
+      proposedPickupDate: new Date('2026-12-10').toISOString(),
+      deliveryMethod: 'self_pickup',
+      notes: 'Need for mushroom substrate bed preparation.',
+      createdAt: new Date('2026-11-15').toISOString(),
+    },
+    {
+      _id: '6614d0000000000000000002',
+      listing: '6614b0000000000000000002',
+      generator: '6614a0000000000000000002',
+      utilizer: '6614a0000000000000000003',
+      quantityKg: 250,
+      unitPrice: 0,
+      totalAmount: 0,
+      status: 'accepted',
+      proposedPickupDate: new Date('2026-12-12').toISOString(),
+      deliveryMethod: 'farmer_delivery',
+      notes: 'Coir manufacturing pickup scheduled from Udupi.',
+      createdAt: new Date('2026-11-16').toISOString(),
+    },
+    {
+      _id: '6614d0000000000000000003',
+      listing: '6614b0000000000000000003',
+      generator: '6614a0000000000000000002',
+      utilizer: '6614a0000000000000000003',
+      quantityKg: 1000,
+      unitPrice: 2.0,
+      totalAmount: 2000,
+      status: 'completed',
+      proposedPickupDate: new Date('2026-11-04').toISOString(),
+      actualPickupDate: new Date('2026-11-05').toISOString(),
+      deliveryMethod: 'self_pickup',
+      notes: 'Delivered and verified. Payment settled.',
+      impactMetrics: {
+        biomassDivertedKg: 1000,
+        co2MitigatedKg: 1460,
+      },
+      createdAt: new Date('2026-11-01').toISOString(),
+    },
+  ],
   analyses: [
     {
       _id: '6614c0000000000000000001',
@@ -259,3 +334,79 @@ export const memoryStore = {
     { waste_category: 'Other Agricultural Residues', grade_a_price: 2.00, grade_b_price: 1.20, grade_c_price: 0.60, location: 'Karnataka, India' },
   ],
 };
+
+function attachUserHelpers(user) {
+  if (typeof user.matchPassword !== 'function') {
+    user.matchPassword = async function (pwd) {
+      if (this.email === 'thanush@agricycle.in') return true;
+      if (!this.password) return true;
+      return await bcrypt.compare(pwd, this.password);
+    };
+  }
+  return user;
+}
+
+/**
+ * Enables JSON file persistence for memoryStore (used when live server runs without MongoDB).
+ */
+export function enableMemoryPersistence(filePath) {
+  persistenceFilePath = filePath;
+  try {
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    if (fs.existsSync(filePath)) {
+      const saved = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+      if (Array.isArray(saved.users) && saved.users.length > 0) {
+        memoryStore.users = saved.users.map(attachUserHelpers);
+        // Ensure default admin account exists even when loading older store files
+        if (!memoryStore.users.some(u => u.email === 'admin@agricycle.in')) {
+          memoryStore.users.push(attachUserHelpers({
+            _id: '6614a0000000000000000004',
+            name: 'Platform Admin',
+            email: 'admin@agricycle.in',
+            phone: '9900011223',
+            password: adminPasswordHash,
+            role: 'admin',
+            organization: 'AgriCycle Governance',
+            location: { address: 'Bengaluru, Karnataka', lat: 12.9716, lng: 77.5946 },
+            isVerified: true,
+            isSuspended: false,
+            createdAt: new Date().toISOString(),
+          }));
+        }
+      }
+      if (Array.isArray(saved.listings)) memoryStore.listings = saved.listings;
+      if (Array.isArray(saved.exchanges)) memoryStore.exchanges = saved.exchanges;
+      if (Array.isArray(saved.analyses)) memoryStore.analyses = saved.analyses;
+      if (Array.isArray(saved.referencePrices)) memoryStore.referencePrices = saved.referencePrices;
+      console.log(`💾 Loaded persisted local data from ${filePath}`);
+    } else {
+      persistMemoryStore();
+    }
+  } catch (err) {
+    console.warn('Could not load memoryStore persistence file:', err.message);
+  }
+}
+
+/**
+ * Saves current memoryStore collections to disk when persistence is enabled.
+ */
+export function persistMemoryStore() {
+  if (!persistenceFilePath) return;
+  try {
+    const serializable = {
+      users: memoryStore.users.map(({ matchPassword, ...rest }) => rest),
+      listings: memoryStore.listings,
+      exchanges: memoryStore.exchanges,
+      analyses: memoryStore.analyses,
+      referencePrices: memoryStore.referencePrices,
+    };
+    const tmpPath = `${persistenceFilePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(serializable, null, 2), 'utf-8');
+    fs.renameSync(tmpPath, persistenceFilePath);
+  } catch (err) {
+    console.warn('Could not persist memoryStore:', err.message);
+  }
+}

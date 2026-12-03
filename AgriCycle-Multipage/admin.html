@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <script>
+    (function() {
+      var t = localStorage.getItem('agricycle_theme');
+      if (t === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+    })();
+  </script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Admin Governance Panel | AgriCycle</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <header class="topbar">
+    <a href="home.html" class="logo">
+      <span class="logo-mark">🌱</span>
+      <span class="logo-text">Agri<strong>Cycle</strong></span>
+    </a>
+
+    <nav class="nav" id="nav">
+      <a href="home.html">Overview</a>
+      <a href="browse.html">Browse & Map</a>
+      <a href="list-waste.html">List Waste</a>
+      <a href="requests.html">Requests</a>
+      <a href="dashboard.html">Dashboard</a>
+      <a href="admin.html" class="active">Admin</a>
+    </nav>
+
+    <div class="topbar-actions">
+      <div class="role-pill" id="roleSwitcherBtn" title="Logged in as Active User">
+        <span class="role-dot"></span><span id="roleLabelText">🛡️ Admin</span>
+      </div>
+      <div class="options-wrapper" id="optionsWrapper">
+        <button type="button" class="btn btn-light btn-sm options-btn" id="optionsBtn" aria-expanded="false" aria-haspopup="true" title="Open Menu & Options">
+          <span class="opt-btn-icon">⚙️</span>
+          <span class="opt-btn-label">Options</span>
+          <span class="opt-btn-arrow">▾</span>
+        </button>
+        <div class="options-menu" id="optionsMenu" role="menu">
+          <div class="options-section-label">Navigation</div>
+          <a href="home.html" class="options-link" role="menuitem"><span class="opt-icon">🏠</span> <span>Overview</span></a>
+          <a href="browse.html" class="options-link" role="menuitem"><span class="opt-icon">🔍</span> <span>Browse & Map</span></a>
+          <a href="requests.html" class="options-link" role="menuitem"><span class="opt-icon">📋</span> <span>Requests</span></a>
+          <a href="dashboard.html" class="options-link" role="menuitem"><span class="opt-icon">📊</span> <span>Dashboard</span></a>
+          <a href="admin.html" class="options-link active" role="menuitem"><span class="opt-icon">🛡️</span> <span>Admin Panel</span></a>
+          <div class="options-divider"></div>
+          <div class="options-section-label">Preferences</div>
+          <button type="button" class="options-link options-theme-btn" id="themeToggleBtn" role="menuitem">
+            <span class="opt-icon" id="themeIcon">🌙</span>
+            <span id="themeText">Dark Theme</span>
+            <span class="theme-toggle-switch"><span class="theme-toggle-slider"></span></span>
+          </button>
+          <div class="options-divider"></div>
+          <a href="index.html" class="options-link options-signout" role="menuitem" onclick="handleSignOut(event)">
+            <span class="opt-icon">🚪</span> <span>Sign Out</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-hero">
+      <div class="container">
+        <span class="eyebrow">PLATFORM GOVERNANCE & MODERATION</span>
+        <h1>AgriCycle <em>Admin Console.</em></h1>
+        <p>Monitor registered farmers & buyers, verify accounts, moderate flagged listings, review AI waste assessments, and calibrate benchmark pricing.</p>
+      </div>
+    </section>
+
+    <section class="container">
+      <div id="adminAccessNotice" class="hidden" style="background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:24px;text-align:center;margin-bottom:24px">
+        <h3>🛡️ Admin Sign-In Required</h3>
+        <p class="muted" style="margin:8px 0 16px">Sign in with an Administrator account (e.g. <code>admin@agricycle.in</code> / <code>admin123</code>) to access platform moderation tools.</p>
+        <a href="index.html" class="btn btn-green">Go to Sign In ↗</a>
+      </div>
+
+      <div id="adminConsoleRoot">
+        <div class="dashboard-kpi-grid" id="adminKpiGrid"></div>
+
+        <div class="filter-bar" style="margin-top:16px">
+          <div class="view-toggle">
+            <button class="view-btn admin-tab active" data-tab="users">👥 Users</button>
+            <button class="view-btn admin-tab" data-tab="listings">🌾 Listings</button>
+            <button class="view-btn admin-tab" data-tab="exchanges">📦 Exchanges</button>
+            <button class="view-btn admin-tab" data-tab="analyses">🔬 Quality Reports</button>
+            <button class="view-btn admin-tab" data-tab="pricing">₹ Pricing Catalog</button>
+          </div>
+          <button class="btn btn-outline btn-sm" onclick="refreshAdminData()">↻ Refresh</button>
+        </div>
+
+        <div id="adminTabContent" class="table-wrap" style="margin-bottom:40px"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <a class="brand" href="home.html">
+      <span class="brand-mark">↻</span>
+      <span>Agri<span>Cycle</span><small>WASTE TO WORTH</small></span>
+    </a>
+    <p class="footer-slogan">
+      <span class="slogan-brand">AgriCycle</span>
+      <span class="slogan-separator">—</span>
+      <span class="slogan-text">Turning Agricultural Waste into Valuable Resources</span>
+    </p>
+    <span>Admin Governance Console</span>
+  </footer>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <script src="config.js"></script>
+  <script src="script.js"></script>
+</body>
+</html>

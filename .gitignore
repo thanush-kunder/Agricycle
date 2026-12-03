@@ -11,9 +11,10 @@ build/
 dist/
 .vite/
 
-# User Uploads
+# User Uploads & Dev Persistence
 server/uploads/*
 !server/uploads/.gitkeep
+server/data/
 
 # AI Models storage
 ai-service/models/*

@@ -584,6 +584,9 @@
             <button type="button" class="demo-btn" onclick="quickFillDemo('customer')">
               🛒 Auto-Fill as Customer
             </button>
+            <button type="button" class="demo-btn" onclick="quickFillDemo('admin')">
+              🛡️ Auto-Fill as Admin
+            </button>
           </div>
         </div>
 
@@ -677,6 +680,36 @@
     </div>
   </div>
 
+  <!-- Forgot / Reset Password Modal -->
+  <div class="modal-overlay" id="forgotPasswordModal">
+    <div class="modal-card" style="max-width:440px">
+      <button class="modal-close" onclick="closeForgotPasswordModal()">&times;</button>
+      <div class="modal-header-custom">
+        <span class="modal-icon">🔐</span>
+        <h2>Reset Your Password</h2>
+        <p>Request a reset token and set a new password securely.</p>
+      </div>
+      <form id="forgotRequestForm" onsubmit="submitForgotPasswordRequest(event)" style="display:grid;gap:10px;margin-bottom:14px">
+        <div class="form-group-modal" style="margin-bottom:0">
+          <label for="forgotEmailInput">Registered Email *</label>
+          <input type="email" id="forgotEmailInput" placeholder="e.g. farmer@agricycle.in" required>
+        </div>
+        <button type="submit" class="btn btn-outline btn-sm">1. Generate Reset Token</button>
+      </form>
+      <form id="resetConfirmForm" onsubmit="submitResetPasswordConfirm(event)" style="display:grid;gap:10px">
+        <div class="form-group-modal" style="margin-bottom:0">
+          <label for="resetTokenInput">Reset Token *</label>
+          <input type="text" id="resetTokenInput" placeholder="Paste reset token here" required>
+        </div>
+        <div class="form-group-modal" style="margin-bottom:0">
+          <label for="resetNewPwdInput">New Password (min 6 chars) *</label>
+          <input type="password" id="resetNewPwdInput" minlength="6" placeholder="Enter new password" required>
+        </div>
+        <button type="submit" class="btn btn-green">2. Update Password ↗</button>
+      </form>
+    </div>
+  </div>
+
   <!-- Toast Notification Container -->
   <div class="toast" id="toast" role="status"></div>
 
@@ -761,6 +794,11 @@
         idInput.value = "farmer@agricycle.in";
         pwdInput.value = "farmer123";
         showToast("Auto-filled credentials for Farmer", "info");
+      } else if (role === "admin") {
+        nameInput.value = "Platform Admin";
+        idInput.value = "admin@agricycle.in";
+        pwdInput.value = "admin123";
+        showToast("Auto-filled credentials for Admin", "info");
       } else {
         if (!nameInput.value) nameInput.value = "Customer User";
         idInput.value = "contact@customer.in";
@@ -824,13 +862,19 @@
         // STORE AUTHENTICATED JWT TOKEN AND USER
         localStorage.setItem("agricycle_token", data.token);
         const authUser = data.user;
-        const isFarmer = authUser.role ? (authUser.role === "generator") : (role === "farmer");
-        const userRole = authUser.role || (isFarmer ? "generator" : "utilizer");
+        const userRole = authUser.role || (role === "farmer" ? "generator" : "utilizer");
+        const isAdmin = userRole === "admin";
+        const isFarmer = userRole === "generator";
         const loggedUser = {
           id: authUser._id,
-          name: authUser.name || enteredName || (isFarmer ? "Farmer" : "Customer"),
+          name: authUser.name || enteredName || (isAdmin ? "Platform Admin" : isFarmer ? "Farmer" : "Customer"),
           role: userRole,
-          label: isFarmer ? `🌾 Farmer (${authUser.name || enteredName})` : `🛒 Customer (${authUser.name || enteredName})`,
+          label: isAdmin
+            ? `🛡️ Admin (${authUser.name || "Admin"})`
+            : isFarmer
+              ? `🌾 Farmer (${authUser.name || enteredName})`
+              : `🛒 Customer (${authUser.name || enteredName})`,
+          organization: authUser.organization || "",
           location: authUser.location?.address || (isFarmer ? "Mandya, Karnataka" : "Mysore, Karnataka"),
           lat: authUser.location?.lat || (isFarmer ? 12.5242 : 12.2958),
           lng: authUser.location?.lng || (isFarmer ? 76.8958 : 76.6394),
@@ -842,7 +886,7 @@
 
         showToast(`Authentication successful! Welcome, ${loggedUser.name}.`, "success");
         setTimeout(() => {
-          window.location.href = isFarmer ? "dashboard.html" : "home.html";
+          window.location.href = isAdmin ? "admin.html" : (isFarmer ? "dashboard.html" : "home.html");
         }, 600);
 
       } catch (err) {
@@ -854,12 +898,67 @@
       }
     }
 
-    // Forgot password handler
+    // Forgot password modal handlers (wired to /api/auth/forgot-password & /reset-password)
     function handleForgotPassword(event) {
+      if (event) event.preventDefault();
+      const modal = document.getElementById("forgotPasswordModal");
+      const currentId = document.getElementById("userIdentifier")?.value.trim();
+      if (currentId && currentId.includes("@")) {
+        const forgotEmailInput = document.getElementById("forgotEmailInput");
+        if (forgotEmailInput) forgotEmailInput.value = currentId;
+      }
+      modal?.classList.add("active");
+    }
+
+    function closeForgotPasswordModal() {
+      document.getElementById("forgotPasswordModal")?.classList.remove("active");
+    }
+
+    async function submitForgotPasswordRequest(event) {
       event.preventDefault();
-      const email = prompt("Please enter your registered email address to receive a password reset link:");
-      if (email) {
-        showToast(`A password reset link has been sent to ${email}.`, "success");
+      const email = document.getElementById("forgotEmailInput")?.value.trim();
+      if (!email) return;
+      const apiBase = (typeof window.getAgriCycleApiBase === "function" ? window.getAgriCycleApiBase() : "http://localhost:5000");
+      try {
+        const res = await fetch(`${apiBase}/api/auth/forgot-password`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(data.message || "Could not initiate password reset.", "error");
+          return;
+        }
+        if (data.resetToken) {
+          document.getElementById("resetTokenInput").value = data.resetToken;
+        }
+        showToast(data.message || "Reset token generated!", "success");
+      } catch (_) {
+        showToast("Backend unreachable for password reset.", "error");
+      }
+    }
+
+    async function submitResetPasswordConfirm(event) {
+      event.preventDefault();
+      const token = document.getElementById("resetTokenInput")?.value.trim();
+      const newPassword = document.getElementById("resetNewPwdInput")?.value;
+      const apiBase = (typeof window.getAgriCycleApiBase === "function" ? window.getAgriCycleApiBase() : "http://localhost:5000");
+      try {
+        const res = await fetch(`${apiBase}/api/auth/reset-password`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token, newPassword })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(data.message || "Password reset failed.", "error");
+          return;
+        }
+        closeForgotPasswordModal();
+        showToast("Password updated! Sign in with your new password.", "success");
+      } catch (_) {
+        showToast("Backend unreachable for password reset.", "error");
       }
     }
 

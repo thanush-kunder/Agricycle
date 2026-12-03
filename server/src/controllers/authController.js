@@ -2,8 +2,9 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import User from '../models/User.js';
 import { isDBConnected } from '../config/db.js';
-import { memoryStore } from '../utils/memoryStore.js';
-import { sendWelcomeEmail } from '../utils/emailService.js';
+import { memoryStore, persistMemoryStore } from '../utils/memoryStore.js';
+import { sendWelcomeEmail, isEmailConfigured } from '../utils/emailService.js';
+import nodemailer from 'nodemailer';
 
 /**
  * Generate JSON Web Token
@@ -138,6 +139,7 @@ export const registerUser = async (req, res) => {
       },
     };
     memoryStore.users.push(newUser);
+    persistMemoryStore();
 
     // Send welcome email on first sign-up (memory store fallback)
     sendWelcomeEmail(newUser)
@@ -247,12 +249,20 @@ export const loginUser = async (req, res) => {
         matchPassword: async () => true,
       };
       memoryStore.users.push(user);
+      persistMemoryStore();
     }
 
     if (!user) {
       return res.status(401).json({
         success: false,
         message: 'Invalid email or password',
+      });
+    }
+
+    if (user.isSuspended) {
+      return res.status(403).json({
+        success: false,
+        message: 'This account has been suspended by an administrator',
       });
     }
 
@@ -323,6 +333,201 @@ export const getMe = async (req, res) => {
       success: false,
       message: 'Server error retrieving user profile',
     });
+  }
+};
+
+const sanitizePublicUser = (user) => ({
+  _id: user._id,
+  name: user.name,
+  email: user.email,
+  role: user.role,
+  phone: user.phone || '',
+  organization: user.organization || '',
+  location: user.location || { address: '', lat: 0, lng: 0 },
+  isVerified: Boolean(user.isVerified),
+  createdAt: user.createdAt,
+});
+
+/**
+ * @desc    Update current user's profile details
+ * @route   PUT /api/auth/profile
+ * @access  Private
+ */
+export const updateProfile = async (req, res) => {
+  try {
+    const { name, phone, organization, location } = req.body;
+
+    if (isDBConnected()) {
+      try {
+        const user = await User.findById(req.user._id);
+        if (user) {
+          if (name) user.name = String(name).trim();
+          if (phone !== undefined) user.phone = String(phone).trim();
+          if (organization !== undefined) user.organization = String(organization).trim();
+          if (location && typeof location === 'object') {
+            user.location = {
+              address: location.address ?? user.location?.address ?? '',
+              lat: location.lat !== undefined ? Number(location.lat) : (user.location?.lat ?? 0),
+              lng: location.lng !== undefined ? Number(location.lng) : (user.location?.lng ?? 0),
+            };
+          }
+          await user.save();
+          return res.status(200).json({
+            success: true,
+            message: 'Profile updated successfully',
+            user: sanitizePublicUser(user),
+          });
+        }
+      } catch (dbErr) {
+        console.warn('DB profile update failed, checking memory store:', dbErr.message);
+      }
+    }
+
+    const memUser = memoryStore.users.find(u => String(u._id) === String(req.user._id));
+    if (!memUser) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+    if (name) memUser.name = String(name).trim();
+    if (phone !== undefined) memUser.phone = String(phone).trim();
+    if (organization !== undefined) memUser.organization = String(organization).trim();
+    if (location && typeof location === 'object') {
+      memUser.location = {
+        address: location.address ?? memUser.location?.address ?? '',
+        lat: location.lat !== undefined ? Number(location.lat) : (memUser.location?.lat ?? 0),
+        lng: location.lng !== undefined ? Number(location.lng) : (memUser.location?.lng ?? 0),
+      };
+    }
+    persistMemoryStore();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Profile updated successfully',
+      user: sanitizePublicUser(memUser),
+    });
+  } catch (error) {
+    console.error('Update profile error:', error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'Server error updating profile',
+    });
+  }
+};
+
+/**
+ * @desc    Request password reset token (sends email if SMTP configured, else returns dev token)
+ * @route   POST /api/auth/forgot-password
+ * @access  Public
+ */
+export const forgotPassword = async (req, res) => {
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    if (!email) {
+      return res.status(400).json({ success: false, message: 'Please provide your registered email address' });
+    }
+
+    let user = null;
+    if (isDBConnected()) {
+      try {
+        user = await User.findOne({ email });
+      } catch (_) {}
+    }
+    if (!user) {
+      user = memoryStore.users.find(u => u.email.toLowerCase() === email);
+    }
+
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'No account found with that email address' });
+    }
+
+    const resetToken = jwt.sign(
+      { id: user._id, purpose: 'password_reset' },
+      process.env.JWT_SECRET || 'agricycle_default_secret_dev',
+      { expiresIn: '15m' }
+    );
+
+    if (isEmailConfigured()) {
+      try {
+        const transporter = nodemailer.createTransport({
+          host: process.env.EMAIL_HOST || 'smtp.gmail.com',
+          port: parseInt(process.env.EMAIL_PORT || '587', 10),
+          secure: parseInt(process.env.EMAIL_PORT || '587', 10) === 465,
+          auth: { user: process.env.EMAIL_USER, pass: process.env.EMAIL_PASS },
+          tls: { rejectUnauthorized: false },
+        });
+        await transporter.sendMail({
+          from: `"AgriCycle" <${process.env.EMAIL_USER}>`,
+          to: user.email,
+          subject: 'AgriCycle Password Reset Code',
+          text: `Use this reset token within 15 minutes to set a new password: ${resetToken}`,
+        });
+        return res.status(200).json({
+          success: true,
+          message: `Password reset instructions sent to ${user.email}`,
+        });
+      } catch (mailErr) {
+        console.warn('Reset email failed, providing dev reset token:', mailErr.message);
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Reset token generated for ${user.email} (SMTP not configured — use the token below to complete reset).`,
+      resetToken,
+    });
+  } catch (error) {
+    console.error('Forgot password error:', error);
+    return res.status(500).json({ success: false, message: 'Server error initiating password reset' });
+  }
+};
+
+/**
+ * @desc    Reset password using valid reset token
+ * @route   POST /api/auth/reset-password
+ * @access  Public
+ */
+export const resetPassword = async (req, res) => {
+  try {
+    const { token, newPassword } = req.body;
+    if (!token || !newPassword || String(newPassword).length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a valid reset token and a new password (min 6 characters)',
+      });
+    }
+
+    const decoded = jwt.verify(
+      String(token).trim(),
+      process.env.JWT_SECRET || 'agricycle_default_secret_dev'
+    );
+    if (decoded.purpose !== 'password_reset') {
+      return res.status(400).json({ success: false, message: 'Invalid reset token' });
+    }
+
+    if (isDBConnected()) {
+      try {
+        const dbUser = await User.findById(decoded.id).select('+password');
+        if (dbUser) {
+          dbUser.password = String(newPassword);
+          await dbUser.save();
+          return res.status(200).json({ success: true, message: 'Password updated successfully' });
+        }
+      } catch (_) {}
+    }
+
+    const memUser = memoryStore.users.find(u => String(u._id) === String(decoded.id));
+    if (!memUser) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+    const salt = await bcrypt.genSalt(10);
+    memUser.password = await bcrypt.hash(String(newPassword), salt);
+    memUser.matchPassword = async function (pwd) {
+      return await bcrypt.compare(pwd, this.password);
+    };
+    persistMemoryStore();
+
+    return res.status(200).json({ success: true, message: 'Password updated successfully' });
+  } catch (error) {
+    return res.status(400).json({ success: false, message: 'Reset token is invalid or expired' });
   }
 };
 
