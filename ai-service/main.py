@@ -6,8 +6,10 @@ Author: Samarth (Member 4 - AI + Images + Testing)
 
 import os
 import io
+import sys
 import math
 import logging
+from pathlib import Path
 from typing import List, Optional, Dict, Any
 from fastapi import FastAPI, File, UploadFile, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,7 +19,12 @@ from PIL import Image
 from dotenv import load_dotenv
 
 # Modular AgriCycle Engines
-from gemini_vision import analyze_with_gemini_vision, SUPPORTED_CATEGORIES, normalize_category
+from gemini_vision import (
+    analyze_with_gemini_vision,
+    INVALID_IMAGE_CATEGORY,
+    SUPPORTED_CATEGORIES,
+    normalize_category,
+)
 from quality_engine import calculate_quality_assessment, RULES_VERSION, CATEGORY_QUALITY_CRITERIA
 from recommendation_engine import get_recommendations_for_waste
 from pricing_engine import estimate_waste_valuation, get_all_reference_prices, update_reference_price
@@ -27,13 +34,51 @@ from llm_chat import chat_orchestrator, stream_chat_orchestrator
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("agricycle-ai")
 
-# Load environment variables
-load_dotenv()
+# Load environment variables explicitly from ai-service/.env regardless of cwd
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 PORT = int(os.getenv("PORT", 8000))
 MODEL_PATH = os.getenv("MODEL_PATH", "models/crop_residue_cnn.h5")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+
+_CNN_CLASSIFIER = None
+_CNN_INIT_ATTEMPTED = False
+
+
+def get_cnn_classifier():
+    """Lazily loads AgriculturalWasteClassifier from agricycle-cnn if trained weights exist."""
+    global _CNN_CLASSIFIER, _CNN_INIT_ATTEMPTED
+    if _CNN_INIT_ATTEMPTED:
+        return _CNN_CLASSIFIER
+    _CNN_INIT_ATTEMPTED = True
+
+    repo_root = Path(__file__).resolve().parent.parent
+    cnn_src = repo_root / "agricycle-cnn" / "src"
+    if not cnn_src.exists():
+        return None
+
+    try:
+        if str(cnn_src) not in sys.path:
+            sys.path.insert(0, str(cnn_src))
+        from predict import AgriculturalWasteClassifier
+
+        candidate_paths = [
+            Path(MODEL_PATH),
+            repo_root / "agricycle-cnn" / "models" / "crop_residue_cnn.h5",
+            repo_root / "agricycle-cnn" / "models" / "best_mobilenetv2_agricycle.keras",
+        ]
+        resolved_weights = next((p for p in candidate_paths if p.exists() and p.stat().st_size > 0), None)
+        if resolved_weights is None:
+            return None
+
+        clf = AgriculturalWasteClassifier(model_path=resolved_weights)
+        if clf.model is not None:
+            _CNN_CLASSIFIER = clf
+    except Exception as exc:
+        logger.warning(f"Could not initialize AgriCycle CNN classifier (fallback active): {exc}")
+        _CNN_CLASSIFIER = None
+    return _CNN_CLASSIFIER
 
 app = FastAPI(
     title="AgriCycle AI Service",
@@ -121,11 +166,13 @@ class UpdatePriceRequest(BaseModel):
 @app.get("/api/ai/health", tags=["Health"])
 def health_check():
     """Health check endpoint for service monitoring."""
+    cnn = get_cnn_classifier()
     return {
         "status": "ok",
         "service": "AgriCycle AI Microservice",
         "version": "1.0.0",
         "model_path": MODEL_PATH,
+        "cnn_weights_loaded": bool(cnn is not None and cnn.model is not None),
         "external_llm_configured": bool(GEMINI_API_KEY or OPENAI_API_KEY),
     }
 
@@ -213,8 +260,63 @@ def analyze_image_heuristics(img: Image.Image) -> Dict[str, Any]:
     }
 
 
+def _storage_recommendation(moisture_percentage: float) -> str:
+    return (
+        "Safe for baling and storage"
+        if moisture_percentage < 16.0
+        else "Dry under sunlight before baling to prevent fungal decay"
+    )
+
+
+def _build_gemini_verification_response(
+    gem_res: Dict[str, Any],
+    analysis: Dict[str, Any],
+    filename: str,
+    width: int,
+    height: int,
+    verified_by: str,
+    engine: str,
+    extra_details: Optional[Dict[str, Any]] = None,
+) -> VerificationResponse:
+    """Formats a live Gemini Vision response into a standard VerificationResponse."""
+    gem_crop = normalize_category(gem_res.get("waste_type", ""))
+    gem_conf = float(gem_res.get("identification_confidence", 0.75))
+    gem_grade = (gem_res.get("visual_quality") or {}).get("preliminary_grade", "B")
+    grade_label = (
+        "Grade A (High)" if gem_grade == "A"
+        else ("Grade B (Medium)" if gem_grade == "B" else "Grade C (Low)")
+    )
+    is_valid_agri = (
+        gem_crop not in (INVALID_IMAGE_CATEGORY, "Other Agricultural Residues")
+        and gem_conf >= 0.70
+    )
+    details: Dict[str, Any] = {
+        "filename": filename,
+        "dimensions": f"{width}x{height}",
+        "engine": engine,
+        "gemini_source": gem_res.get("analysis_source"),
+        "visual_observations": gem_res.get("visual_observations", {}),
+        "visual_quality": gem_res.get("visual_quality", {}),
+        "warnings": gem_res.get("warnings", []),
+        "storage_recommendation": _storage_recommendation(analysis["moisture_percentage"]),
+    }
+    if extra_details:
+        details.update(extra_details)
+
+    return VerificationResponse(
+        success=True,
+        verified=is_valid_agri,
+        crop_detected=gem_crop,
+        quality_grade=grade_label,
+        moisture_percentage=analysis["moisture_percentage"],
+        confidence_score=round(gem_conf, 4),
+        verified_by=verified_by,
+        details=details,
+    )
+
+
 def process_image_bytes(contents: bytes, filename: str = "image.jpg") -> VerificationResponse:
-    """Helper function to validate and execute computer vision analysis on raw image bytes."""
+    """Helper function to validate and verify uploaded crop residue images (Gemini Vision primary, offline CV fallback)."""
     if len(contents) == 0:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
@@ -234,6 +336,95 @@ def process_image_bytes(contents: bytes, filename: str = "image.jpg") -> Verific
         raise HTTPException(status_code=400, detail="Image resolution too small for accurate verification (min 50x50).")
 
     analysis = analyze_image_heuristics(image)
+    cnn = get_cnn_classifier()
+    if cnn is not None and cnn.model is not None:
+        cnn_res = cnn.predict(contents, filename=filename)
+        cnn_outcome = cnn_res.get("outcome", "UNCERTAIN")
+
+        # Hybrid safeguard: if CNN is UNCERTAIN on a tricky/random upload, defer to Gemini Vision if available
+        if cnn_outcome == "UNCERTAIN":
+            gem_res = analyze_with_gemini_vision(
+                image_bytes=contents,
+                api_key=os.getenv("GEMINI_API_KEY"),
+                model_name=os.getenv("GEMINI_MODEL", "gemini-1.5-flash"),
+                filename=filename,
+            )
+            if str(gem_res.get("analysis_source", "")).startswith("Gemini_Vision_"):
+                return _build_gemini_verification_response(
+                    gem_res=gem_res,
+                    analysis=analysis,
+                    filename=filename,
+                    width=width,
+                    height=height,
+                    verified_by="AgriCycle_MobileNetV2+GeminiVision",
+                    engine="MobileNetV2_CNN_Uncertain_Gemini_Fallback",
+                    extra_details={
+                        "cnn_outcome": cnn_outcome,
+                        "cnn_reason": cnn_res.get("reason"),
+                        "top_candidates": cnn_res.get("top_candidates", []),
+                    },
+                )
+
+            # Gemini unavailable/offline while CNN was UNCERTAIN: keep verified=False cleanly
+            return VerificationResponse(
+                success=True,
+                verified=False,
+                crop_detected=cnn_res.get("platform_waste_type") or cnn_res.get("display_name") or analysis["crop_detected"],
+                quality_grade=analysis["quality_grade"],
+                moisture_percentage=analysis["moisture_percentage"],
+                confidence_score=float(cnn_res.get("confidence_score", analysis["confidence_score"])),
+                verified_by="AgriCycle_MobileNetV2",
+                details={
+                    "filename": filename,
+                    "dimensions": f"{width}x{height}",
+                    "engine": "MobileNetV2_CNN_Uncertain_Offline",
+                    "cnn_outcome": cnn_outcome,
+                    "cnn_reason": cnn_res.get("reason"),
+                    "top_candidates": cnn_res.get("top_candidates", []),
+                    "texture_score": analysis["texture_roughness"],
+                    "brightness_index": analysis["brightness"],
+                    "storage_recommendation": _storage_recommendation(analysis["moisture_percentage"]),
+                },
+            )
+
+        return VerificationResponse(
+            success=True,
+            verified=bool(cnn_res.get("verified", False)),
+            crop_detected=cnn_res.get("platform_waste_type") or cnn_res.get("display_name") or analysis["crop_detected"],
+            quality_grade=analysis["quality_grade"],
+            moisture_percentage=analysis["moisture_percentage"],
+            confidence_score=float(cnn_res.get("confidence_score", analysis["confidence_score"])),
+            verified_by="AgriCycle_MobileNetV2",
+            details={
+                "filename": filename,
+                "dimensions": f"{width}x{height}",
+                "engine": "MobileNetV2_CNN",
+                "cnn_outcome": cnn_outcome,
+                "cnn_reason": cnn_res.get("reason"),
+                "top_candidates": cnn_res.get("top_candidates", []),
+                "texture_score": analysis["texture_roughness"],
+                "brightness_index": analysis["brightness"],
+                "storage_recommendation": _storage_recommendation(analysis["moisture_percentage"]),
+            },
+        )
+
+    # Primary verification via Gemini Vision (with graceful offline local CV heuristic fallback)
+    gem_res = analyze_with_gemini_vision(
+        image_bytes=contents,
+        api_key=os.getenv("GEMINI_API_KEY"),
+        model_name=os.getenv("GEMINI_MODEL", "gemini-1.5-flash"),
+        filename=filename,
+    )
+    if str(gem_res.get("analysis_source", "")).startswith("Gemini_Vision_"):
+        return _build_gemini_verification_response(
+            gem_res=gem_res,
+            analysis=analysis,
+            filename=filename,
+            width=width,
+            height=height,
+            verified_by="AgriCycle_GeminiVision",
+            engine="Gemini_Vision_Primary",
+        )
 
     return VerificationResponse(
         success=True,
@@ -246,13 +437,11 @@ def process_image_bytes(contents: bytes, filename: str = "image.jpg") -> Verific
         details={
             "filename": filename,
             "dimensions": f"{width}x{height}",
+            "engine": "Heuristic_Fallback_Gemini_Offline",
             "texture_score": analysis["texture_roughness"],
             "brightness_index": analysis["brightness"],
-            "storage_recommendation": (
-                "Safe for baling and storage"
-                if analysis["moisture_percentage"] < 16.0
-                else "Dry under sunlight before baling to prevent fungal decay"
-            ),
+            "warnings": gem_res.get("warnings", []),
+            "storage_recommendation": _storage_recommendation(analysis["moisture_percentage"]),
         },
     )
 
