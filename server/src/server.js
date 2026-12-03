@@ -11,6 +11,8 @@ import matchRoutes from './routes/matchRoutes.js';
 import uploadRoutes from './routes/uploadRoutes.js';
 import aiRoutes from './routes/aiRoutes.js';
 import wasteAnalysisRoutes from './routes/wasteAnalysisRoutes.js';
+import adminRoutes from './routes/adminRoutes.js';
+import { enableMemoryPersistence } from './utils/memoryStore.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -58,7 +60,7 @@ app.use(
       }
     },
     credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Session-Id'],
     exposedHeaders: ['X-Session-Id'],
   })
@@ -112,6 +114,7 @@ app.use('/api/match', matchRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/ai', aiRoutes);
 app.use('/api/waste-analysis', wasteAnalysisRoutes);
+app.use('/api/admin', adminRoutes);
 
 // Serve AgriCycle-Multipage frontend
 const multipageDir = path.join(__dirname, '../../AgriCycle-Multipage');
@@ -159,6 +162,7 @@ app.use((err, req, res, next) => {
 // Start server if launched directly
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
 if (isMainModule) {
+  enableMemoryPersistence(path.join(__dirname, '../data/store.json'));
   connectDB();
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 AgriCycle backend server running on http://0.0.0.0:${PORT} (port ${PORT})`);

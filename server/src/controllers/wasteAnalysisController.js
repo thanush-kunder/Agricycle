@@ -2,7 +2,7 @@ import path from 'path';
 import fs from 'fs';
 import { WasteAnalysis, ReferencePrice, Listing, User } from '../models/index.js';
 import { isDBConnected } from '../config/db.js';
-import { memoryStore } from '../utils/memoryStore.js';
+import { memoryStore, persistMemoryStore } from '../utils/memoryStore.js';
 
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8000';
 
@@ -264,6 +264,7 @@ export const assessAndSaveReport = async (req, res) => {
         createdAt: new Date().toISOString(),
       };
       memoryStore.analyses.unshift(savedReport);
+      persistMemoryStore();
     }
 
     return res.status(201).json({
@@ -478,6 +479,7 @@ export const publishListingFromAnalysis = async (req, res) => {
       memoryStore.listings.unshift(listing);
       analysis.listing = listing._id;
       analysis.status = 'published';
+      persistMemoryStore();
     }
 
     return res.status(201).json({
@@ -574,6 +576,7 @@ export const reviewAnalysisByAdmin = async (req, res) => {
       notes: notes || '',
       reviewed_at: new Date().toISOString(),
     };
+    persistMemoryStore();
 
     return res.status(200).json({ success: true, message: 'Analysis reviewed by admin', data: analysis });
   } catch (error) {
@@ -640,6 +643,7 @@ export const updateReferencePricing = async (req, res) => {
     if (item) {
       const gKey = `grade_${grade.toLowerCase()}_price`;
       item[gKey] = Number(price);
+      persistMemoryStore();
     }
 
     return res.status(200).json({

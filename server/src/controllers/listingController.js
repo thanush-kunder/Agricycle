@@ -1,7 +1,7 @@
 import { Listing } from '../models/index.js';
 import { calculateHaversineDistance, isValidCoordinates } from '../utils/haversine.js';
 import { isDBConnected } from '../config/db.js';
-import { memoryStore } from '../utils/memoryStore.js';
+import { memoryStore, persistMemoryStore } from '../utils/memoryStore.js';
 
 /**
  * @desc    Create a new agricultural waste listing
@@ -114,6 +114,7 @@ export const createListing = async (req, res) => {
       createdAt: new Date().toISOString(),
     };
     memoryStore.listings.unshift(listing);
+    persistMemoryStore();
 
     return res.status(201).json({
       success: true,
@@ -152,9 +153,44 @@ export const getAllListings = async (req, res) => {
 
     if (!isDBConnected()) {
       let filtered = [...memoryStore.listings];
+      if (status && status !== 'all') {
+        filtered = filtered.filter(l => l.status === status);
+      }
       if (wasteType) filtered = filtered.filter(l => l.wasteType === wasteType);
       if (isFree === 'true') filtered = filtered.filter(l => l.isFree);
       if (isFree === 'false') filtered = filtered.filter(l => !l.isFree);
+      if (minQuantity) filtered = filtered.filter(l => Number(l.availableQuantityKg) >= Number(minQuantity));
+      if (maxQuantity) filtered = filtered.filter(l => Number(l.availableQuantityKg) <= Number(maxQuantity));
+
+      if (lat !== undefined && lng !== undefined) {
+        const uLat = Number(lat);
+        const uLng = Number(lng);
+        if (!isValidCoordinates(uLat, uLng)) {
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid coordinates: lat must be between -90 and 90, lng between -180 and 180',
+          });
+        }
+        filtered = filtered.map(item => {
+          const iLng = item.location?.coordinates?.[0];
+          const iLat = item.location?.coordinates?.[1];
+          const distanceKm = (iLng !== undefined && iLat !== undefined)
+            ? calculateHaversineDistance(uLat, uLng, iLat, iLng)
+            : null;
+          return { ...item, distanceKm };
+        });
+        if (maxDistanceKm) {
+          filtered = filtered.filter(item => item.distanceKm === null || item.distanceKm <= Number(maxDistanceKm));
+        }
+        if (sortBy === 'distance') {
+          filtered.sort((a, b) => (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity));
+        }
+      }
+
+      if (sortBy === 'price_asc') filtered.sort((a, b) => a.pricePerKg - b.pricePerKg);
+      if (sortBy === 'price_desc') filtered.sort((a, b) => b.pricePerKg - a.pricePerKg);
+      if (sortBy === 'quantity_desc') filtered.sort((a, b) => b.availableQuantityKg - a.availableQuantityKg);
+
       return res.status(200).json({
         success: true,
         count: filtered.length,
@@ -356,6 +392,34 @@ export const getMyListings = async (req, res) => {
  */
 export const updateListing = async (req, res) => {
   try {
+    if (!isDBConnected()) {
+      const idx = memoryStore.listings.findIndex(l => String(l._id) === String(req.params.id));
+      if (idx === -1) {
+        return res.status(404).json({ success: false, message: 'Listing not found' });
+      }
+      const existing = memoryStore.listings[idx];
+      const ownerId = String(existing.generator?._id || existing.generator);
+      if (ownerId !== String(req.user._id) && req.user.role !== 'admin') {
+        return res.status(403).json({ success: false, message: 'Not authorized to update this listing' });
+      }
+      const updated = { ...existing, ...req.body };
+      if (req.body.location?.lat !== undefined && req.body.location?.lng !== undefined) {
+        updated.location = {
+          ...existing.location,
+          ...req.body.location,
+          type: 'Point',
+          coordinates: [Number(req.body.location.lng), Number(req.body.location.lat)],
+        };
+      }
+      memoryStore.listings[idx] = updated;
+      persistMemoryStore();
+      return res.status(200).json({
+        success: true,
+        message: 'Listing updated successfully',
+        data: updated,
+      });
+    }
+
     let listing = await Listing.findById(req.params.id);
 
     if (!listing) {
@@ -410,6 +474,24 @@ export const updateListing = async (req, res) => {
  */
 export const deleteListing = async (req, res) => {
   try {
+    if (!isDBConnected()) {
+      const idx = memoryStore.listings.findIndex(l => String(l._id) === String(req.params.id));
+      if (idx === -1) {
+        return res.status(404).json({ success: false, message: 'Listing not found' });
+      }
+      const existing = memoryStore.listings[idx];
+      const ownerId = String(existing.generator?._id || existing.generator);
+      if (ownerId !== String(req.user._id) && req.user.role !== 'admin') {
+        return res.status(403).json({ success: false, message: 'Not authorized to delete this listing' });
+      }
+      memoryStore.listings.splice(idx, 1);
+      persistMemoryStore();
+      return res.status(200).json({
+        success: true,
+        message: 'Listing deleted successfully',
+      });
+    }
+
     const listing = await Listing.findById(req.params.id);
 
     if (!listing) {

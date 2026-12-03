@@ -108,9 +108,17 @@ const listingSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['available', 'reserved', 'completed', 'expired'],
+      enum: ['available', 'reserved', 'completed', 'expired', 'flagged'],
       default: 'available',
       index: true,
+    },
+    isFlagged: {
+      type: Boolean,
+      default: false,
+    },
+    flagReason: {
+      type: String,
+      trim: true,
     },
     availableUntil: {
       type: Date,

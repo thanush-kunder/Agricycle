@@ -194,7 +194,12 @@
           <input type="date" id="reqPickupDate" required>
         </label>
 
-        <label class="full">
+        <label>
+          Proposed Offer Price (₹/kg, optional)
+          <input type="number" id="reqProposedPrice" min="0" step="0.1" placeholder="Leave blank for listed price">
+        </label>
+
+        <label>
           Logistics / Delivery Method
           <select id="reqDeliveryMethod" required>
             <option value="self_pickup">Self-Pickup (I will send my tractor/truck)</option>

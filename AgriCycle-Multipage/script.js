@@ -510,6 +510,122 @@ listings.forEach(item => {
   item.distanceKm = calculateDistanceKm(currentUser.lat, currentUser.lng, item.lat, item.lng);
 });
 
+/**
+ * Normalizes a backend Listing document into the UI card/table format.
+ */
+function normalizeBackendListing(item) {
+  const coords = item.location?.coordinates || [];
+  const lng = coords[0] !== undefined ? Number(coords[0]) : (item.lng ?? 76.8958);
+  const lat = coords[1] !== undefined ? Number(coords[1]) : (item.lat ?? 12.5242);
+  const wasteType = item.wasteType || item.cropCategory || item.name || "Agricultural Residue";
+  const price = Number(item.pricePerKg ?? item.price ?? 0);
+  const isFree = Boolean(item.isFree || price === 0);
+  const grade = item.qualityGrade || "Grade A (High)";
+
+  return {
+    id: item._id || item.id,
+    _id: item._id || item.id,
+    name: item.title ? item.title.replace(/\s+Batch$/i, "") : wasteType,
+    cropCategory: wasteType,
+    quantity: Number(item.quantityKg ?? item.quantity ?? 0),
+    availableQuantity: Number(item.availableQuantityKg ?? item.availableQuantity ?? item.quantityKg ?? 0),
+    location: item.location?.address || item.location?.city || (typeof item.location === "string" ? item.location : "Karnataka"),
+    state: item.location?.state || "Karnataka",
+    lat,
+    lng,
+    type: isFree ? "Free" : (item.type || "Sell"),
+    price,
+    farmerName: item.generator?.name || item.farmerName || "AgriCycle Farmer",
+    farmerContact: item.generator?.phone || item.farmerContact || "+91 98765 43210",
+    generatorId: item.generator?._id || item.generator || null,
+    emoji: getCategoryEmoji(wasteType),
+    image: (Array.isArray(item.images) && item.images[0]) || item.image || "",
+    verified: !grade.toLowerCase().includes("pending"),
+    qualityGrade: grade,
+    moisture: item.moisturePercentage ?? item.moisture ?? 14,
+    distanceKm: calculateDistanceKm(currentUser.lat, currentUser.lng, lat, lng),
+    dateAdded: (item.createdAt || new Date().toISOString()).split("T")[0]
+  };
+}
+
+/**
+ * Normalizes a backend Exchange document into the requests/dashboard UI format.
+ */
+function normalizeBackendExchange(ex) {
+  const listingObj = ex.listing && typeof ex.listing === "object" ? ex.listing : {};
+  const genObj = ex.generator && typeof ex.generator === "object" ? ex.generator : {};
+  const utilObj = ex.utilizer && typeof ex.utilizer === "object" ? ex.utilizer : {};
+  const material = listingObj.title || listingObj.wasteType || ex.material || "Agricultural Residue";
+  const loc = listingObj.location?.address || listingObj.location?.city || ex.location || "Karnataka";
+  const pickupRaw = ex.proposedPickupDate || ex.proposedDate || new Date().toISOString();
+
+  return {
+    id: ex._id || ex.id,
+    _id: ex._id || ex.id,
+    listingId: listingObj._id || ex.listing || ex.listingId,
+    material,
+    quantity: Number(ex.quantityKg ?? ex.quantity ?? 0),
+    unitPrice: Number(ex.unitPrice ?? listingObj.pricePerKg ?? 0),
+    totalAmount: Number(ex.totalAmount ?? 0),
+    generator: genObj.name ? `${genObj.name} (Farmer)` : (ex.generatorName || "AgriCycle Farmer"),
+    generatorId: genObj._id || (typeof ex.generator === "string" ? ex.generator : null),
+    utilizer: utilObj.name ? `${utilObj.name} (Customer)` : (ex.utilizerName || "AgriCycle Buyer"),
+    utilizerId: utilObj._id || (typeof ex.utilizer === "string" ? ex.utilizer : null),
+    status: ex.status || "pending",
+    proposedDate: String(pickupRaw).split("T")[0],
+    deliveryMethod: ex.deliveryMethod || "self_pickup",
+    location: loc,
+    notes: ex.notes || "",
+    proposedPricePerKg: ex.proposedPricePerKg,
+    messages: Array.isArray(ex.messages) ? ex.messages : [],
+    rating: ex.rating || null
+  };
+}
+
+/**
+ * Fetches live marketplace listings from the backend and updates local cache.
+ */
+async function syncListingsFromBackend(onUpdated) {
+  try {
+    const res = await fetch(`${window.getAgriCycleApiBase()}/api/listings?limit=100`);
+    if (!res.ok) return false;
+    const payload = await res.json();
+    if (payload?.success && Array.isArray(payload.data)) {
+      listings = payload.data.map(normalizeBackendListing);
+      saveData("agricycle_listings", listings);
+      if (typeof onUpdated === "function") onUpdated();
+      return true;
+    }
+  } catch (_) {
+    // Keep localStorage fallback when backend is offline
+  }
+  return false;
+}
+
+/**
+ * Fetches live exchange requests for the signed-in user from the backend.
+ */
+async function syncExchangesFromBackend(onUpdated) {
+  const token = window.getValidAgriCycleToken();
+  if (!token) return false;
+  try {
+    const res = await fetch(`${window.getAgriCycleApiBase()}/api/exchanges/my`, {
+      headers: { "Authorization": `Bearer ${token}` }
+    });
+    if (!res.ok) return false;
+    const payload = await res.json();
+    if (payload?.success && Array.isArray(payload.data)) {
+      requests = payload.data.map(normalizeBackendExchange);
+      saveData("agricycle_requests", requests);
+      if (typeof onUpdated === "function") onUpdated();
+      return true;
+    }
+  } catch (_) {
+    // Keep localStorage fallback when backend is offline
+  }
+  return false;
+}
+
 // ==========================================================================
 // 3. UI Helper Utilities (Toast, Nav, Role Toggle)
 // ==========================================================================
@@ -536,11 +652,12 @@ function setupRoleSwitcher() {
   if (!roleBadge) return;
 
   function updateRoleDisplay() {
+    const isAdmin = currentUser.role === "admin";
     const isFarmer = currentUser.role === "generator";
-    const roleIcon = isFarmer ? "🌾" : "🛒";
-    const roleTitle = isFarmer ? "Farmer" : "Customer";
-    const rawName = currentUser.name && currentUser.name !== "Farmer" && currentUser.name !== "Customer" 
-      ? currentUser.name 
+    const roleIcon = isAdmin ? "🛡️" : (isFarmer ? "🌾" : "🛒");
+    const roleTitle = isAdmin ? "Admin" : (isFarmer ? "Farmer" : "Customer");
+    const rawName = currentUser.name && !["Farmer", "Customer", "Admin"].includes(currentUser.name)
+      ? currentUser.name
       : "";
 
     if (rawName) {
@@ -548,7 +665,7 @@ function setupRoleSwitcher() {
         <span class="role-dot"></span>
         <span class="role-type-tag">${roleIcon} ${roleTitle}</span>
         <span class="role-divider">|</span>
-        <span class="role-marquee-container" title="Active Account: ${rawName}">
+        <span class="role-marquee-container" title="Edit Profile: ${rawName}">
           <span class="role-marquee-track">
             <span class="role-marquee-item">${rawName}</span>
             <span class="role-marquee-spacer">•</span>
@@ -560,17 +677,18 @@ function setupRoleSwitcher() {
     } else {
       roleBadge.innerHTML = `<span class="role-dot"></span><span class="role-type-tag">${roleIcon} ${roleTitle}</span>`;
     }
-    roleBadge.setAttribute("title", `Logged in as ${currentUser.name || roleTitle} (${roleTitle})`);
+    roleBadge.setAttribute("title", `Profile: ${currentUser.name || roleTitle} (${roleTitle}) — click to edit`);
   }
   updateRoleDisplay();
+  window.refreshRoleBadgeDisplay = updateRoleDisplay;
 
-  // Role identity is permanent and locked to authentication
-  // Clicking badge displays user profile info rather than switching roles
   roleBadge.addEventListener("click", () => {
-    const isFarmer = currentUser.role === "generator";
-    const roleTitle = isFarmer ? "Farmer" : "Customer";
-    const nameStr = currentUser.name ? `${currentUser.name} (${roleTitle})` : roleTitle;
-    showToast(`Active User: ${nameStr}`, "info");
+    if (typeof window.openProfileModal === "function") {
+      window.openProfileModal();
+    } else {
+      const roleTitle = currentUser.role === "admin" ? "Admin" : (currentUser.role === "generator" ? "Farmer" : "Customer");
+      showToast(`Active User: ${currentUser.name || roleTitle} (${roleTitle})`, "info");
+    }
   });
 }
 setupRoleSwitcher();
@@ -800,6 +918,10 @@ function initBrowsePage() {
 
     setupMap();
     renderListings();
+    syncListingsFromBackend(() => {
+      renderListings();
+      if (idParam) window.openRequestModal?.(idParam);
+    });
 
     if (idParam) {
       setTimeout(() => {
@@ -809,6 +931,7 @@ function initBrowsePage() {
   } catch (_) {
     setupMap();
     renderListings();
+    syncListingsFromBackend(renderListings);
   }
 
   [searchInput, locationInput].forEach(el => el?.addEventListener("input", renderListings));
@@ -848,6 +971,11 @@ function setupRequestModal() {
     qtyInput.value = Math.min(250, item.availableQuantity);
 
     const priceLabel = document.getElementById("modalUnitPrice");
+    const offerInput = document.getElementById("reqProposedPrice");
+    if (offerInput) {
+      offerInput.value = "";
+      offerInput.placeholder = item.type === "Sell" ? `Listed: ₹${item.price}/kg` : "0 (Free/Exchange)";
+    }
     if (priceLabel) {
       priceLabel.textContent = item.type === "Sell" ? `₹${item.price} per kg` : item.type;
     }
@@ -860,22 +988,26 @@ function setupRequestModal() {
     const totalEl = document.getElementById("modalTotalCalc");
     if (!totalEl || !activeListingForModal) return;
     const qty = Number(document.getElementById("reqQuantity").value) || 0;
-    if (activeListingForModal.type === "Sell") {
-      const total = qty * activeListingForModal.price;
-      totalEl.textContent = `₹${total.toLocaleString("en-IN")}`;
+    const offerEl = document.getElementById("reqProposedPrice");
+    const hasCustomOffer = offerEl && offerEl.value !== "" && Number(offerEl.value) >= 0;
+    const unitRate = hasCustomOffer ? Number(offerEl.value) : Number(activeListingForModal.price || 0);
+    if (activeListingForModal.type === "Sell" || hasCustomOffer) {
+      const total = qty * unitRate;
+      totalEl.textContent = `₹${total.toLocaleString("en-IN")}${hasCustomOffer ? " (Proposed)" : ""}`;
     } else {
       totalEl.textContent = `${activeListingForModal.type} (₹0)`;
     }
   }
 
   document.getElementById("reqQuantity")?.addEventListener("input", calculateModalTotal);
+  document.getElementById("reqProposedPrice")?.addEventListener("input", calculateModalTotal);
 
   closeBtn?.addEventListener("click", () => modal.classList.remove("active"));
   modal.addEventListener("click", e => {
     if (e.target === modal) modal.classList.remove("active");
   });
 
-  form?.addEventListener("submit", e => {
+  form?.addEventListener("submit", async e => {
     e.preventDefault();
     if (!activeListingForModal) return;
 
@@ -883,16 +1015,62 @@ function setupRequestModal() {
     const pickupDate = document.getElementById("reqPickupDate").value;
     const deliveryMethod = document.getElementById("reqDeliveryMethod").value;
     const notes = document.getElementById("reqNotes").value.trim();
+    const offerRaw = document.getElementById("reqProposedPrice")?.value;
+    const proposedPricePerKg = offerRaw !== undefined && offerRaw !== "" ? Number(offerRaw) : undefined;
 
     if (requestedQty <= 0 || requestedQty > activeListingForModal.availableQuantity) {
       showToast("Invalid quantity requested.", "error");
       return;
     }
 
+    const effectivePickupDate = pickupDate || new Date(Date.now() + 86400000 * 3).toISOString().split("T")[0];
+    const token = window.getValidAgriCycleToken();
+    const targetListingId = activeListingForModal._id || activeListingForModal.id;
+
+    if (token) {
+      try {
+        const res = await fetch(`${window.getAgriCycleApiBase()}/api/exchanges`, {
+          method: "POST",
+          headers: getJsonAuthHeaders(),
+          body: JSON.stringify({
+            listingId: targetListingId,
+            quantityKg: requestedQty,
+            proposedPickupDate: effectivePickupDate,
+            deliveryMethod,
+            notes,
+            ...(proposedPricePerKg !== undefined ? { proposedPricePerKg } : {})
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast(data.message || "Could not submit exchange request.", "error");
+          return;
+        }
+        const savedReq = data?.data ? normalizeBackendExchange(data.data) : null;
+        if (savedReq) {
+          requests.unshift(savedReq);
+          saveData("agricycle_requests", requests);
+        }
+        activeListingForModal.availableQuantity -= requestedQty;
+        saveData("agricycle_listings", listings);
+        modal.classList.remove("active");
+        form.reset();
+        showToast(`Exchange request ${savedReq?.id || ""} submitted to backend!`, "success");
+        setTimeout(() => {
+          if (confirm("Request created! Would you like to view your requests table now?")) {
+            window.location.href = "requests.html";
+          }
+        }, 500);
+        return;
+      } catch (_) {
+        // Backend unreachable: fall through to local demo cache below
+      }
+    }
+
     const unitPrice = activeListingForModal.type === "Sell" ? activeListingForModal.price : 0;
     const newReq = {
       id: `REQ-00${requests.length + 1}`,
-      listingId: activeListingForModal.id,
+      listingId: targetListingId,
       material: activeListingForModal.name,
       quantity: requestedQty,
       unitPrice: unitPrice,
@@ -900,7 +1078,7 @@ function setupRequestModal() {
       generator: `${activeListingForModal.farmerName} (Farmer)`,
       utilizer: currentUser.name,
       status: "pending",
-      proposedDate: pickupDate || new Date(Date.now() + 86400000 * 3).toISOString().split("T")[0],
+      proposedDate: effectivePickupDate,
       deliveryMethod: deliveryMethod,
       location: activeListingForModal.location,
       notes: notes || "Direct request from AgriCycle web portal."
@@ -909,27 +1087,12 @@ function setupRequestModal() {
     requests.unshift(newReq);
     saveData("agricycle_requests", requests);
 
-    // Deduct available quantity
     activeListingForModal.availableQuantity -= requestedQty;
     saveData("agricycle_listings", listings);
 
     modal.classList.remove("active");
     form.reset();
-    showToast(`Exchange request ${newReq.id} submitted successfully!`, "success");
-
-    // Optional sync with backend if running
-    fetch(`${window.getAgriCycleApiBase()}/api/exchanges`, {
-      method: "POST",
-      headers: getJsonAuthHeaders(),
-      body: JSON.stringify({
-        listingId: activeListingForModal.id,
-        quantityKg: requestedQty,
-        deliveryMethod,
-        notes
-      })
-    }).catch(() => {
-      // Offline/demo mode fallback (silent)
-    });
+    showToast(`Exchange request ${newReq.id} saved (offline/guest mode)!`, "success");
 
     setTimeout(() => {
       if (confirm("Request created! Would you like to view your requests table now?")) {
@@ -1203,9 +1366,25 @@ function initDashboard() {
     `;
   };
 
-  window.deleteListing = function(id) {
+  window.deleteListing = async function(id) {
     if (!confirm("Are you sure you want to delete this listing?")) return;
-    listings = listings.filter(l => l.id !== id);
+    const token = window.getValidAgriCycleToken();
+    if (token) {
+      try {
+        const res = await fetch(`${window.getAgriCycleApiBase()}/api/listings/${id}`, {
+          method: "DELETE",
+          headers: getJsonAuthHeaders()
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok && res.status !== 404) {
+          showToast(data.message || "Could not delete listing.", "error");
+          return;
+        }
+      } catch (_) {
+        // Offline fallback
+      }
+    }
+    listings = listings.filter(l => l.id !== id && l._id !== id);
     saveData("agricycle_listings", listings);
     showToast("Listing removed successfully.", "info");
     renderDashboard();
@@ -1336,6 +1515,8 @@ function initDashboard() {
   };
 
   renderDashboard();
+  syncListingsFromBackend(renderDashboard);
+  syncExchangesFromBackend(renderDashboard);
 }
 
 // ==========================================================================
@@ -1375,17 +1556,21 @@ function initRequestsPage() {
     tableBody.innerHTML = filtered.map(r => {
       const statusClass = r.status === "completed" || r.status === "accepted" ? "done" : r.status === "in_transit" ? "in_transit" : r.status === "rejected" || r.status === "cancelled" ? "rejected" : "";
 
-      // Action buttons based on current state
+      // Action buttons based on current state and authenticated user role
+      const token = window.getValidAgriCycleToken();
+      const isBuyerRole = token && currentUser.role === "utilizer";
       let actionsHtml = "";
       if (r.status === "pending") {
-        actionsHtml = `
-          <button class="btn btn-green btn-sm" onclick="updateRequestStatus('${r.id}', 'accepted')">Accept</button>
-          <button class="btn btn-danger btn-sm" onclick="updateRequestStatus('${r.id}', 'rejected')">Reject</button>
-        `;
+        actionsHtml = isBuyerRole
+          ? `<button class="btn btn-danger btn-sm" onclick="updateRequestStatus('${r.id}', 'cancelled')">Cancel</button>`
+          : `
+            <button class="btn btn-green btn-sm" onclick="updateRequestStatus('${r.id}', 'accepted')">Accept</button>
+            <button class="btn btn-danger btn-sm" onclick="updateRequestStatus('${r.id}', 'rejected')">Reject</button>
+          `;
       } else if (r.status === "accepted") {
-        actionsHtml = `
-          <button class="btn btn-outline btn-sm" onclick="updateRequestStatus('${r.id}', 'in_transit')">Mark In-Transit</button>
-        `;
+        actionsHtml = isBuyerRole
+          ? `<button class="btn btn-danger btn-sm" onclick="updateRequestStatus('${r.id}', 'cancelled')">Cancel</button>`
+          : `<button class="btn btn-outline btn-sm" onclick="updateRequestStatus('${r.id}', 'in_transit')">Mark In-Transit</button>`;
       } else if (r.status === "in_transit") {
         actionsHtml = `
           <button class="btn btn-green btn-sm" onclick="updateRequestStatus('${r.id}', 'completed')">Complete ✓</button>
@@ -1394,11 +1579,24 @@ function initRequestsPage() {
         actionsHtml = `<button class="btn btn-outline btn-sm" onclick="printReceipt('${r.id}')">Receipt 🖨</button>`;
       }
 
+      if (r.status === "completed") {
+        actionsHtml += r.rating?.score
+          ? ` <span class="pill" title="${r.rating.feedback || ''}">★ ${r.rating.score}/5</span>`
+          : ` <button class="btn btn-outline btn-sm" onclick="openReviewModal('${r.id}')">⭐ Review</button>`;
+      }
+
+      const msgCount = Array.isArray(r.messages) ? r.messages.length : 0;
+      actionsHtml += ` <button class="btn btn-outline btn-sm" onclick="openNegotiateModal('${r.id}')">💬 ${msgCount > 0 ? `Chat (${msgCount})` : "Chat / Offer"}</button>`;
+
+      const priceInfo = r.proposedPricePerKg !== undefined && r.proposedPricePerKg !== null && Number(r.proposedPricePerKg) !== Number(r.unitPrice)
+        ? `<br><small style="color:var(--green);font-weight:700">Offer: ₹${r.proposedPricePerKg}/kg</small>`
+        : `<br><small class="muted">₹${r.unitPrice || 0}/kg • Total ₹${Number(r.totalAmount || 0).toLocaleString("en-IN")}</small>`;
+
       return `
         <tr>
           <td><b>${r.id}</b></td>
           <td><b>${r.material}</b><br><small class="muted">${r.location}</small></td>
-          <td>${r.quantity} kg</td>
+          <td>${r.quantity} kg${priceInfo}</td>
           <td>
             <div><b>From:</b> ${r.generator}</div>
             <div><b>To:</b> ${r.utilizer}</div>
@@ -1411,20 +1609,45 @@ function initRequestsPage() {
     }).join("");
   };
 
-  window.updateRequestStatus = function(reqId, newStatus) {
-    const req = requests.find(x => x.id === reqId);
+  window.updateRequestStatus = async function(reqId, newStatus) {
+    const req = requests.find(x => x.id === reqId || x._id === reqId);
     if (!req) return;
+
+    const token = window.getValidAgriCycleToken();
+    if (token) {
+      try {
+        const res = await fetch(`${window.getAgriCycleApiBase()}/api/exchanges/${reqId}/status`, {
+          method: "PATCH",
+          headers: getJsonAuthHeaders(),
+          body: JSON.stringify({ status: newStatus })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast(data.message || "Could not update request status.", "error");
+          return;
+        }
+        if (data?.data) {
+          const updated = normalizeBackendExchange(data.data);
+          const idx = requests.findIndex(x => x.id === reqId || x._id === reqId);
+          if (idx >= 0) requests[idx] = updated;
+        } else {
+          req.status = newStatus;
+        }
+        saveData("agricycle_requests", requests);
+        showToast(`Request ${reqId} marked as ${newStatus}!`, "success");
+        renderRequests();
+        syncListingsFromBackend();
+        return;
+      } catch (_) {
+        showToast("Could not reach backend server to update request status.", "error");
+        return;
+      }
+    }
+
     req.status = newStatus;
     saveData("agricycle_requests", requests);
     showToast(`Request ${reqId} marked as ${newStatus}!`, "success");
     renderRequests();
-
-    // Call backend API if alive
-    fetch(`${window.getAgriCycleApiBase()}/api/exchanges/${reqId}/status`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: newStatus })
-    }).catch(() => {});
   };
 
   window.printReceipt = function(reqId) {
@@ -1435,6 +1658,217 @@ function initRequestsPage() {
 
   searchInput?.addEventListener("input", renderRequests);
   renderRequests();
+  syncExchangesFromBackend(renderRequests);
+
+  let activeNegId = null;
+  let activeReviewId = null;
+
+  function renderNegModal(req) {
+    const titleEl = document.getElementById("negModalTitle");
+    const metaEl = document.getElementById("negModalMeta");
+    const bannerEl = document.getElementById("negPriceBanner");
+    const listEl = document.getElementById("negMessagesList");
+    const acceptBtn = document.getElementById("negAcceptOfferBtn");
+    if (!titleEl || !listEl) return;
+
+    titleEl.textContent = `💬 ${req.material} (${req.quantity} kg)`;
+    metaEl.textContent = `${req.generator} ↔ ${req.utilizer}`;
+    const hasPendingOffer = req.proposedPricePerKg !== undefined && req.proposedPricePerKg !== null;
+    bannerEl.innerHTML = `
+      <div><b>Agreed Unit Price:</b> ₹${req.unitPrice || 0}/kg (Total: ₹${Number(req.totalAmount || 0).toLocaleString("en-IN")})</div>
+      ${hasPendingOffer ? `<div style="color:var(--green);margin-top:4px"><b>Pending Offer:</b> ₹${req.proposedPricePerKg}/kg (Est. Total: ₹${Math.round(req.quantity * req.proposedPricePerKg).toLocaleString("en-IN")})</div>` : ""}
+    `;
+    if (acceptBtn) {
+      acceptBtn.classList.toggle("hidden", !hasPendingOffer);
+    }
+
+    const msgs = Array.isArray(req.messages) ? req.messages : [];
+    if (msgs.length === 0) {
+      listEl.innerHTML = `<div class="muted" style="text-align:center;padding:14px;font-size:12px">No messages yet. Send a message or propose a price below.</div>`;
+    } else {
+      listEl.innerHTML = msgs.map(m => {
+        const isMine = String(m.senderId) === String(currentUser.id) || (m.senderRole === currentUser.role && m.senderName === currentUser.name);
+        return `
+          <div class="neg-msg-bubble ${isMine ? "mine" : "theirs"}">
+            <div style="font-size:11px;color:var(--muted);margin-bottom:2px"><b>${m.senderName || "User"}</b> • ${new Date(m.createdAt || Date.now()).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</div>
+            <div>${m.text || ""}</div>
+            ${m.proposedPricePerKg !== undefined ? `<div style="font-size:11.5px;color:var(--green);font-weight:700;margin-top:2px">Proposed Price: ₹${m.proposedPricePerKg}/kg</div>` : ""}
+          </div>
+        `;
+      }).join("");
+      listEl.scrollTop = listEl.scrollHeight;
+    }
+  }
+
+  window.openNegotiateModal = function(reqId) {
+    const req = requests.find(x => x.id === reqId || x._id === reqId);
+    if (!req) return;
+    activeNegId = req.id;
+    renderNegModal(req);
+    document.getElementById("negotiateModal")?.classList.add("active");
+  };
+
+  window.closeNegotiateModal = function() {
+    document.getElementById("negotiateModal")?.classList.remove("active");
+    activeNegId = null;
+  };
+
+  document.getElementById("negForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!activeNegId) return;
+    const text = document.getElementById("negMessageInput")?.value.trim();
+    const offerRaw = document.getElementById("negOfferInput")?.value;
+    const proposedPricePerKg = offerRaw !== undefined && offerRaw !== "" ? Number(offerRaw) : undefined;
+    if (!text && proposedPricePerKg === undefined) {
+      showToast("Enter a message or offer price.", "error");
+      return;
+    }
+
+    const token = window.getValidAgriCycleToken();
+    if (token) {
+      try {
+        const res = await fetch(`${window.getAgriCycleApiBase()}/api/exchanges/${activeNegId}/messages`, {
+          method: "POST",
+          headers: getJsonAuthHeaders(),
+          body: JSON.stringify({ text, ...(proposedPricePerKg !== undefined ? { proposedPricePerKg } : {}) })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast(data.message || "Could not send message.", "error");
+          return;
+        }
+        const updated = normalizeBackendExchange(data.data);
+        const idx = requests.findIndex(x => x.id === activeNegId || x._id === activeNegId);
+        if (idx >= 0) requests[idx] = updated;
+        saveData("agricycle_requests", requests);
+        document.getElementById("negMessageInput").value = "";
+        document.getElementById("negOfferInput").value = "";
+        renderNegModal(updated);
+        renderRequests();
+        showToast("Message sent!", "success");
+        return;
+      } catch (_) {
+        showToast("Backend unreachable for messaging.", "error");
+        return;
+      }
+    }
+
+    const req = requests.find(x => x.id === activeNegId || x._id === activeNegId);
+    if (req) {
+      if (!Array.isArray(req.messages)) req.messages = [];
+      req.messages.push({
+        senderId: currentUser.id,
+        senderName: currentUser.name,
+        senderRole: currentUser.role,
+        text: text || `Offer: ₹${proposedPricePerKg}/kg`,
+        ...(proposedPricePerKg !== undefined ? { proposedPricePerKg } : {}),
+        createdAt: new Date().toISOString()
+      });
+      if (proposedPricePerKg !== undefined) req.proposedPricePerKg = proposedPricePerKg;
+      saveData("agricycle_requests", requests);
+      document.getElementById("negMessageInput").value = "";
+      document.getElementById("negOfferInput").value = "";
+      renderNegModal(req);
+      renderRequests();
+    }
+  });
+
+  window.acceptCurrentPriceOffer = async function() {
+    if (!activeNegId) return;
+    const token = window.getValidAgriCycleToken();
+    if (token) {
+      try {
+        const res = await fetch(`${window.getAgriCycleApiBase()}/api/exchanges/${activeNegId}/negotiate`, {
+          method: "PATCH",
+          headers: getJsonAuthHeaders(),
+          body: JSON.stringify({ action: "accept" })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast(data.message || "Could not accept offer.", "error");
+          return;
+        }
+        const updated = normalizeBackendExchange(data.data);
+        const idx = requests.findIndex(x => x.id === activeNegId || x._id === activeNegId);
+        if (idx >= 0) requests[idx] = updated;
+        saveData("agricycle_requests", requests);
+        renderNegModal(updated);
+        renderRequests();
+        showToast("Agreed price updated!", "success");
+        return;
+      } catch (_) {
+        showToast("Backend unreachable.", "error");
+        return;
+      }
+    }
+    const req = requests.find(x => x.id === activeNegId || x._id === activeNegId);
+    if (req && req.proposedPricePerKg !== undefined) {
+      req.unitPrice = Number(req.proposedPricePerKg);
+      req.totalAmount = Number((req.quantity * req.unitPrice).toFixed(2));
+      delete req.proposedPricePerKg;
+      saveData("agricycle_requests", requests);
+      renderNegModal(req);
+      renderRequests();
+      showToast("Agreed price updated!", "success");
+    }
+  };
+
+  window.openReviewModal = function(reqId) {
+    const req = requests.find(x => x.id === reqId || x._id === reqId);
+    if (!req) return;
+    activeReviewId = req.id;
+    const meta = document.getElementById("reviewModalMeta");
+    if (meta) meta.textContent = `${req.material} (${req.quantity} kg) • ${req.generator} ↔ ${req.utilizer}`;
+    document.getElementById("reviewModal")?.classList.add("active");
+  };
+
+  window.closeReviewModal = function() {
+    document.getElementById("reviewModal")?.classList.remove("active");
+    activeReviewId = null;
+  };
+
+  document.getElementById("reviewForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!activeReviewId) return;
+    const score = Number(document.getElementById("reviewScoreInput")?.value || 5);
+    const feedback = document.getElementById("reviewFeedbackInput")?.value.trim();
+    const token = window.getValidAgriCycleToken();
+
+    if (token) {
+      try {
+        const res = await fetch(`${window.getAgriCycleApiBase()}/api/exchanges/${activeReviewId}/review`, {
+          method: "POST",
+          headers: getJsonAuthHeaders(),
+          body: JSON.stringify({ score, feedback })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast(data.message || "Could not submit review.", "error");
+          return;
+        }
+        const updated = normalizeBackendExchange(data.data);
+        const idx = requests.findIndex(x => x.id === activeReviewId || x._id === activeReviewId);
+        if (idx >= 0) requests[idx] = updated;
+        saveData("agricycle_requests", requests);
+        closeReviewModal();
+        renderRequests();
+        showToast("Thank you! Your review has been saved.", "success");
+        return;
+      } catch (_) {
+        showToast("Backend unreachable.", "error");
+        return;
+      }
+    }
+
+    const req = requests.find(x => x.id === activeReviewId || x._id === activeReviewId);
+    if (req) {
+      req.rating = { score, feedback, ratedAt: new Date().toISOString() };
+      saveData("agricycle_requests", requests);
+      closeReviewModal();
+      renderRequests();
+      showToast("Review saved locally!", "success");
+    }
+  });
 }
 
 // ==========================================================================
@@ -1583,6 +2017,34 @@ function initListWasteForm() {
       showToast("Photo loaded successfully!", "success");
     };
     reader.readAsDataURL(file);
+
+    // Upload image file to backend /api/upload/single (uses Cloudinary if configured, else local /uploads)
+    const token = window.getValidAgriCycleToken();
+    if (token) {
+      const formData = new FormData();
+      formData.append("image", file);
+      fetch(`${window.getAgriCycleApiBase()}/api/upload/single`, {
+        method: "POST",
+        headers: { "Authorization": `Bearer ${token}` },
+        body: formData
+      })
+        .then(r => r.ok ? r.json() : null)
+        .then(payload => {
+          const uploadedUrl = payload?.data?.[0]?.url;
+          if (uploadedUrl) {
+            const fullUrl = uploadedUrl.startsWith("http")
+              ? uploadedUrl
+              : `${window.getAgriCycleApiBase()}${uploadedUrl}`;
+            const finalInput = document.getElementById("finalPhotoData");
+            const legacyUrl = document.getElementById("imageUrl");
+            if (finalInput) finalInput.value = fullUrl;
+            if (legacyUrl) legacyUrl.value = fullUrl;
+            activePhotoData = fullUrl;
+            window.activePhotoData = fullUrl;
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   function setPhotoPreview(src, label) {
@@ -1731,7 +2193,7 @@ function initListWasteForm() {
     }, 1200);
   });
 
-  form.addEventListener("submit", e => {
+  form.addEventListener("submit", async e => {
     e.preventDefault();
 
     const name = document.getElementById("wasteType").value;
@@ -1753,7 +2215,7 @@ function initListWasteForm() {
     else if (loc.includes("Sirsi")) { lat = 14.6195; lng = 74.8354; }
     else if (loc.includes("Karwar")) { lat = 14.8136; lng = 74.1298; }
 
-    const newListing = {
+    let newListing = {
       id: `lst_00${listings.length + 1}`,
       name: name,
       cropCategory: name,
@@ -1775,6 +2237,36 @@ function initListWasteForm() {
       dateAdded: new Date().toISOString().split("T")[0]
     };
 
+    const token = window.getValidAgriCycleToken();
+    if (token) {
+      try {
+        const res = await fetch(`${window.getAgriCycleApiBase()}/api/listings`, {
+          method: "POST",
+          headers: getJsonAuthHeaders(),
+          body: JSON.stringify({
+            title: `${newListing.name} Batch`,
+            wasteType: newListing.name,
+            quantityKg: quantity,
+            pricePerKg: type === "Free" ? 0 : price,
+            qualityGrade: aiVerifiedResult.grade,
+            moisturePercentage: aiVerifiedResult.moisture,
+            images: image ? [image] : [],
+            location: { coordinates: [lng, lat], address: loc, city: loc }
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast(data.message || "Could not publish listing to backend.", "error");
+          return;
+        }
+        if (data?.data) {
+          newListing = normalizeBackendListing(data.data);
+        }
+      } catch (_) {
+        // Offline fallback below
+      }
+    }
+
     listings.unshift(newListing);
     saveData("agricycle_listings", listings);
 
@@ -1782,22 +2274,9 @@ function initListWasteForm() {
     if (typeof removePhoto === "function") removePhoto();
     showToast("Listing published to AgriCycle marketplace!", "success");
 
-    // Optional POST to backend API
-    fetch(`${window.getAgriCycleApiBase()}/api/listings`, {
-      method: "POST",
-      headers: getJsonAuthHeaders(),
-      body: JSON.stringify({
-        title: `${newListing.name} Batch`,
-        wasteType: newListing.name,
-        quantityKg: quantity,
-        pricePerKg: price,
-        location: { coordinates: [lng, lat], address: loc, city: loc }
-      })
-    }).catch(() => {});
-
     setTimeout(() => {
       window.location.href = "browse.html";
-    }, 900);
+    }, 600);
   });
 
   // Default harvest date to today
@@ -3803,6 +4282,8 @@ document.addEventListener("DOMContentLoaded", () => {
   initRequestsPage();
   initListWasteForm();
   initImpactCalculator();
+  initAdminPage();
+  initGlobalEnhancements();
   setupAgriBot();
 });
 
@@ -3881,3 +4362,447 @@ function initOptionsMenu() {
 
 initTheme();
 initOptionsMenu();
+
+// ==========================================================================
+// 12. Admin Console (`admin.html`)
+// ==========================================================================
+function initAdminPage() {
+  const root = document.getElementById("adminConsoleRoot");
+  const notice = document.getElementById("adminAccessNotice");
+  const kpiGrid = document.getElementById("adminKpiGrid");
+  const tabContent = document.getElementById("adminTabContent");
+  if (!root || !tabContent) return;
+
+  const token = window.getValidAgriCycleToken();
+  if (!token || currentUser.role !== "admin") {
+    root.classList.add("hidden");
+    notice?.classList.remove("hidden");
+    return;
+  }
+
+  let activeTab = "users";
+  let adminState = { overview: null, users: [], listings: [], exchanges: [], analyses: [], pricing: [] };
+
+  document.querySelectorAll(".admin-tab").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".admin-tab").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      activeTab = btn.dataset.tab;
+      renderAdminView();
+    });
+  });
+
+  window.refreshAdminData = async function() {
+    const base = window.getAgriCycleApiBase();
+    const headers = getJsonAuthHeaders();
+    try {
+      const [ovRes, uRes, lRes, eRes, aRes, pRes] = await Promise.all([
+        fetch(`${base}/api/admin/overview`, { headers }).then(r => r.json()).catch(() => ({})),
+        fetch(`${base}/api/admin/users`, { headers }).then(r => r.json()).catch(() => ({})),
+        fetch(`${base}/api/admin/listings`, { headers }).then(r => r.json()).catch(() => ({})),
+        fetch(`${base}/api/admin/exchanges`, { headers }).then(r => r.json()).catch(() => ({})),
+        fetch(`${base}/api/waste-analysis/admin/all`, { headers }).then(r => r.json()).catch(() => ({})),
+        fetch(`${base}/api/waste-analysis/pricing/catalog`).then(r => r.json()).catch(() => ({}))
+      ]);
+      adminState.overview = ovRes.data || {};
+      adminState.users = uRes.data || [];
+      adminState.listings = lRes.data || [];
+      adminState.exchanges = eRes.data || [];
+      adminState.analyses = aRes.data || [];
+      const rawCatalog = pRes.catalog;
+      if (Array.isArray(rawCatalog)) {
+        adminState.pricing = rawCatalog;
+      } else if (rawCatalog && typeof rawCatalog === "object") {
+        adminState.pricing = Object.entries(rawCatalog).map(([category, grades]) => ({
+          waste_category: category,
+          grade_a_price: grades?.A ?? grades?.grade_a_price ?? 0,
+          grade_b_price: grades?.B ?? grades?.grade_b_price ?? 0,
+          grade_c_price: grades?.C ?? grades?.grade_c_price ?? 0
+        }));
+      } else {
+        adminState.pricing = [];
+      }
+      renderAdminView();
+    } catch (_) {
+      showToast("Failed to load admin console data.", "error");
+    }
+  };
+
+  window.adminToggleUserStatus = async function(id, payload) {
+    try {
+      const res = await fetch(`${window.getAgriCycleApiBase()}/api/admin/users/${id}/status`, {
+        method: "PATCH",
+        headers: getJsonAuthHeaders(),
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) return showToast(data.message || "Update failed", "error");
+      showToast("User status updated!", "success");
+      refreshAdminData();
+    } catch (_) {
+      showToast("Could not update user status.", "error");
+    }
+  };
+
+  window.adminToggleListingFlag = async function(id, flag) {
+    const reason = flag ? (prompt("Reason for flagging this listing:", "Suspicious or inaccurate details") || "Flagged by admin") : "";
+    try {
+      const res = await fetch(`${window.getAgriCycleApiBase()}/api/admin/listings/${id}/flag`, {
+        method: "PATCH",
+        headers: getJsonAuthHeaders(),
+        body: JSON.stringify({ isFlagged: flag, flagReason: reason })
+      });
+      const data = await res.json();
+      if (!res.ok) return showToast(data.message || "Moderation failed", "error");
+      showToast(flag ? "Listing flagged." : "Listing restored.", "success");
+      refreshAdminData();
+    } catch (_) {
+      showToast("Could not moderate listing.", "error");
+    }
+  };
+
+  window.adminReviewAnalysis = async function(id, grade) {
+    try {
+      const res = await fetch(`${window.getAgriCycleApiBase()}/api/waste-analysis/admin/${id}/review`, {
+        method: "PUT",
+        headers: getJsonAuthHeaders(),
+        body: JSON.stringify({ verifiedGrade: grade, notes: "Audited via Admin Console" })
+      });
+      if (!res.ok) return showToast("Review update failed.", "error");
+      showToast(`Report certified as ${grade}`, "success");
+      refreshAdminData();
+    } catch (_) {
+      showToast("Could not review report.", "error");
+    }
+  };
+
+  window.adminUpdatePrice = async function(category, grade) {
+    const val = prompt(`New ₹/kg benchmark price for ${category} (Grade ${grade}):`);
+    if (val === null || val === "" || isNaN(Number(val))) return;
+    try {
+      const res = await fetch(`${window.getAgriCycleApiBase()}/api/waste-analysis/admin/pricing`, {
+        method: "PUT",
+        headers: getJsonAuthHeaders(),
+        body: JSON.stringify({ category, grade, price: Number(val) })
+      });
+      if (!res.ok) return showToast("Price update failed.", "error");
+      showToast(`Updated ${category} Grade ${grade} to ₹${val}/kg`, "success");
+      refreshAdminData();
+    } catch (_) {
+      showToast("Could not update pricing.", "error");
+    }
+  };
+
+  function renderAdminView() {
+    const o = adminState.overview || {};
+    if (kpiGrid) {
+      kpiGrid.innerHTML = `
+        <div class="kpi-card emerald"><div class="kpi-icon">👥</div><div class="kpi-value">${o.usersTotal ?? 0}</div><div class="kpi-label">Registered Users (${o.farmersCount ?? 0} Farmers / ${o.buyersCount ?? 0} Buyers)</div></div>
+        <div class="kpi-card"><div class="kpi-icon">🌾</div><div class="kpi-value">${o.listingsTotal ?? 0}</div><div class="kpi-label">Marketplace Listings (${o.flaggedListings ?? 0} Flagged)</div></div>
+        <div class="kpi-card amber"><div class="kpi-icon">📦</div><div class="kpi-value">${o.exchangesTotal ?? 0}</div><div class="kpi-label">Total Exchanges (${o.completedExchanges ?? 0} Completed)</div></div>
+        <div class="kpi-card sky"><div class="kpi-icon">🔬</div><div class="kpi-value">${o.analysesTotal ?? 0}</div><div class="kpi-label">AI Quality Reports</div></div>
+      `;
+    }
+
+    if (activeTab === "users") {
+      tabContent.innerHTML = `
+        <table class="table">
+          <thead><tr><th>Name & Org</th><th>Email / Phone</th><th>Role</th><th>Verification</th><th>Actions</th></tr></thead>
+          <tbody>
+            ${adminState.users.map(u => `
+              <tr>
+                <td><b>${u.name}</b><br><small class="muted">${u.organization || "—"}</small></td>
+                <td>${u.email}<br><small class="muted">${u.phone || "—"}</small></td>
+                <td><span class="pill">${u.role}</span></td>
+                <td>${u.isSuspended ? '<span class="status rejected">SUSPENDED</span>' : (u.isVerified ? '<span class="status done">VERIFIED</span>' : '<span class="status">UNVERIFIED</span>')}</td>
+                <td style="display:flex;gap:6px;flex-wrap:wrap">
+                  <button class="btn btn-outline btn-sm" onclick="adminToggleUserStatus('${u._id}', { isVerified: ${!u.isVerified} })">${u.isVerified ? "Unverify" : "✓ Verify"}</button>
+                  <button class="btn btn-danger btn-sm" onclick="adminToggleUserStatus('${u._id}', { isSuspended: ${!u.isSuspended} })">${u.isSuspended ? "Restore" : "Suspend"}</button>
+                </td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>`;
+    } else if (activeTab === "listings") {
+      tabContent.innerHTML = `
+        <table class="table">
+          <thead><tr><th>Listing</th><th>Farmer</th><th>Qty / Price</th><th>Status</th><th>Moderation</th></tr></thead>
+          <tbody>
+            ${adminState.listings.map(l => `
+              <tr>
+                <td><b>${l.title || l.wasteType}</b><br><small class="muted">${l.location?.address || "Karnataka"}</small></td>
+                <td>${l.generator?.name || "Farmer"}</td>
+                <td>${l.availableQuantityKg}/${l.quantityKg} kg • ₹${l.pricePerKg}/kg</td>
+                <td><span class="status ${l.isFlagged ? "rejected" : "done"}">${(l.status || "available").toUpperCase()}</span></td>
+                <td>
+                  <button class="btn ${l.isFlagged ? "btn-green" : "btn-danger"} btn-sm" onclick="adminToggleListingFlag('${l._id}', ${!l.isFlagged})">
+                    ${l.isFlagged ? "Restore Listing" : "🚩 Flag Listing"}
+                  </button>
+                </td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>`;
+    } else if (activeTab === "exchanges") {
+      tabContent.innerHTML = `
+        <table class="table">
+          <thead><tr><th>Order</th><th>Material</th><th>Parties</th><th>Qty / Total</th><th>Status</th></tr></thead>
+          <tbody>
+            ${adminState.exchanges.map(e => `
+              <tr>
+                <td><b>${e._id}</b></td>
+                <td>${e.listing?.title || e.listing?.wasteType || "Residue"}</td>
+                <td>${e.generator?.name || "Farmer"} → ${e.utilizer?.name || "Buyer"}</td>
+                <td>${e.quantityKg} kg • ₹${Number(e.totalAmount || 0).toLocaleString("en-IN")}</td>
+                <td><span class="status ${e.status === "completed" ? "done" : ""}">${String(e.status || "").toUpperCase()}</span></td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>`;
+    } else if (activeTab === "analyses") {
+      tabContent.innerHTML = `
+        <table class="table">
+          <thead><tr><th>Category</th><th>Score / Grade</th><th>Verified By</th><th>Actions</th></tr></thead>
+          <tbody>
+            ${adminState.analyses.map(a => `
+              <tr>
+                <td><b>${a.detected_waste_type || a.farmer_selected_waste_type || "Residue"}</b></td>
+                <td>${a.quality_score ?? "-"}/100 • ${a.final_grade || a.preliminary_grade || "-"}</td>
+                <td>${a.verified_by || "AI"}</td>
+                <td style="display:flex;gap:6px">
+                  <button class="btn btn-green btn-sm" onclick="adminReviewAnalysis('${a._id}', 'Grade A (Admin Verified)')">Certify A</button>
+                  <button class="btn btn-outline btn-sm" onclick="adminReviewAnalysis('${a._id}', 'Grade B (Admin Verified)')">Certify B</button>
+                </td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>`;
+    } else {
+      tabContent.innerHTML = `
+        <table class="table">
+          <thead><tr><th>Waste Category</th><th>Grade A (₹/kg)</th><th>Grade B (₹/kg)</th><th>Grade C (₹/kg)</th><th>Edit</th></tr></thead>
+          <tbody>
+            ${adminState.pricing.map(p => `
+              <tr>
+                <td><b>${p.waste_category}</b></td>
+                <td>₹${p.grade_a_price}</td>
+                <td>₹${p.grade_b_price}</td>
+                <td>₹${p.grade_c_price}</td>
+                <td style="display:flex;gap:6px">
+                  <button class="btn btn-outline btn-sm" onclick="adminUpdatePrice('${p.waste_category}', 'A')">Edit A</button>
+                  <button class="btn btn-outline btn-sm" onclick="adminUpdatePrice('${p.waste_category}', 'B')">Edit B</button>
+                </td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>`;
+    }
+  }
+
+  refreshAdminData();
+}
+
+// ==========================================================================
+// 13. Global Notifications, Profile Modal, Local AI & Simple Mode Controls
+// ==========================================================================
+function initGlobalEnhancements() {
+  // Apply saved Simple Mode
+  if (localStorage.getItem("agricycle_simple_mode") === "true") {
+    document.documentElement.setAttribute("data-simple", "true");
+  }
+
+  // Inject Notifications Bell into topbar-actions (interior pages)
+  const actionsBar = document.querySelector(".topbar .topbar-actions");
+  const optionsWrapper = document.getElementById("optionsWrapper");
+  if (actionsBar && optionsWrapper && !document.getElementById("notifWrapper")) {
+    const pendingReqs = (requests || []).filter(r => r.status === "pending");
+    const msgReqs = (requests || []).filter(r => Array.isArray(r.messages) && r.messages.length > 0);
+    const notifCount = pendingReqs.length + msgReqs.length;
+
+    const notifWrap = document.createElement("div");
+    notifWrap.className = "notif-wrapper";
+    notifWrap.id = "notifWrapper";
+    notifWrap.innerHTML = `
+      <button type="button" class="notif-btn" id="notifBtn" title="Notifications">🔔${notifCount > 0 ? `<span class="notif-badge">${notifCount}</span>` : ""}</button>
+      <div class="notif-menu" id="notifMenu">
+        <div style="font-size:12px;font-weight:800;padding:4px 6px;border-bottom:1px solid var(--line);margin-bottom:4px">Notifications (${notifCount})</div>
+        ${notifCount === 0 ? `<div class="muted" style="padding:10px;font-size:12px">No new alerts right now.</div>` : `
+          ${pendingReqs.map(r => `<a class="notif-item" href="requests.html">⏳ Pending request: <b>${r.material}</b> (${r.quantity} kg)</a>`).join("")}
+          ${msgReqs.map(r => `<a class="notif-item" href="requests.html">💬 ${r.messages.length} chat/offer message(s) on <b>${r.material}</b></a>`).join("")}
+        `}
+      </div>
+    `;
+    actionsBar.insertBefore(notifWrap, optionsWrapper);
+
+    const nBtn = document.getElementById("notifBtn");
+    const nMenu = document.getElementById("notifMenu");
+    nBtn?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      nMenu?.classList.toggle("open");
+    });
+    document.addEventListener("click", (e) => {
+      if (!notifWrap.contains(e.target)) nMenu?.classList.remove("open");
+    });
+  }
+
+  // Inject Profile Modal + Extra Options Menu Items (Admin link, Edit Profile, Local AI toggle, Simple Mode, Language)
+  const optionsMenu = document.getElementById("optionsMenu");
+  if (optionsMenu && !document.getElementById("optEditProfileBtn")) {
+    const divider = document.createElement("div");
+    divider.className = "options-divider";
+    optionsMenu.insertBefore(divider, optionsMenu.lastElementChild?.previousElementSibling || null);
+
+    if (currentUser.role === "admin") {
+      const adminLink = document.createElement("a");
+      adminLink.href = "admin.html";
+      adminLink.className = "options-link";
+      adminLink.innerHTML = `<span class="opt-icon">🛡️</span> <span>Admin Console</span>`;
+      optionsMenu.insertBefore(adminLink, divider);
+    }
+
+    const profileBtn = document.createElement("button");
+    profileBtn.type = "button";
+    profileBtn.id = "optEditProfileBtn";
+    profileBtn.className = "options-link";
+    profileBtn.innerHTML = `<span class="opt-icon">👤</span> <span>Edit Profile</span>`;
+    profileBtn.onclick = () => {
+      optionsMenu.classList.remove("open");
+      window.openProfileModal?.();
+    };
+    optionsMenu.insertBefore(profileBtn, divider);
+
+    const isLocalAi = localStorage.getItem("agricycle_ai_backend_url") === "http://localhost:5000";
+    const localAiBtn = document.createElement("button");
+    localAiBtn.type = "button";
+    localAiBtn.className = "options-link";
+    localAiBtn.innerHTML = `<span class="opt-icon">🤖</span> <span>${isLocalAi ? "AgriBot: Local (5000)" : "AgriBot: Shared Cloud"}</span>`;
+    localAiBtn.onclick = () => {
+      if (localStorage.getItem("agricycle_ai_backend_url") === "http://localhost:5000") {
+        localStorage.removeItem("agricycle_ai_backend_url");
+        localAiBtn.querySelector("span:last-child").textContent = "AgriBot: Shared Cloud";
+        showToast("AgriBot switched to Shared Cloud backend.", "info");
+      } else {
+        localStorage.setItem("agricycle_ai_backend_url", "http://localhost:5000");
+        localAiBtn.querySelector("span:last-child").textContent = "AgriBot: Local (5000)";
+        showToast("AgriBot switched to Local Backend (http://localhost:5000).", "success");
+      }
+    };
+    optionsMenu.insertBefore(localAiBtn, divider);
+
+    const simpleBtn = document.createElement("button");
+    simpleBtn.type = "button";
+    simpleBtn.className = "options-link";
+    const isSimple = localStorage.getItem("agricycle_simple_mode") === "true";
+    simpleBtn.innerHTML = `<span class="opt-icon">✨</span> <span>${isSimple ? "Simple Mode: ON" : "Simple Mode: OFF"}</span>`;
+    simpleBtn.onclick = () => {
+      const next = localStorage.getItem("agricycle_simple_mode") !== "true";
+      localStorage.setItem("agricycle_simple_mode", String(next));
+      document.documentElement.setAttribute("data-simple", String(next));
+      simpleBtn.querySelector("span:last-child").textContent = next ? "Simple Mode: ON" : "Simple Mode: OFF";
+      showToast(`Farmer Simple Mode ${next ? "enabled" : "disabled"}.`, "info");
+    };
+    optionsMenu.insertBefore(simpleBtn, divider);
+
+    const langs = ["en", "kn", "hi"];
+    const langLabels = { en: "🌐 Lang: English", kn: "🌐 ಭಾಷೆ: ಕನ್ನಡ", hi: "🌐 भाषा: हिंदी" };
+    const langBtn = document.createElement("button");
+    langBtn.type = "button";
+    langBtn.className = "options-link";
+    const curLang = localStorage.getItem("agricycle_lang") || "en";
+    langBtn.innerHTML = `<span class="opt-icon">🗣️</span> <span>${langLabels[curLang] || langLabels.en}</span>`;
+    langBtn.onclick = () => {
+      const idx = langs.indexOf(localStorage.getItem("agricycle_lang") || "en");
+      const nextLang = langs[(idx + 1) % langs.length];
+      localStorage.setItem("agricycle_lang", nextLang);
+      langBtn.querySelector("span:last-child").textContent = langLabels[nextLang];
+      applyUiLanguage(nextLang);
+    };
+    optionsMenu.insertBefore(langBtn, divider);
+  }
+
+  function applyUiLanguage(lang) {
+    const dict = {
+      en: { overview: "Overview", browse: "Browse & Map", list: "List Waste", requests: "Requests", dashboard: "Dashboard", impact: "Impact" },
+      kn: { overview: "ಮುಖಪುಟ", browse: "ಮಾರುಕಟ್ಟೆ", list: "ತ್ಯಾಜ್ಯ ಸೇರಿಸಿ", requests: "ವಿನಂತಿಗಳು", dashboard: "ಡ್ಯಾಶ್‌ಬೋರ್ಡ್", impact: "ಪರಿಣಾಮ" },
+      hi: { overview: "अवलोकन", browse: "बाज़ार", list: "कचरा सूची", requests: "अनुरोध", dashboard: "डैशबोर्ड", impact: "प्रभाव" }
+    };
+    const t = dict[lang] || dict.en;
+    document.querySelectorAll(".topbar .nav a").forEach(a => {
+      const href = a.getAttribute("href") || "";
+      if (href.includes("home.html")) a.textContent = t.overview;
+      else if (href.includes("browse.html")) a.textContent = t.browse;
+      else if (href.includes("list-waste.html")) a.textContent = t.list;
+      else if (href.includes("requests.html")) a.textContent = t.requests;
+      else if (href.includes("dashboard.html")) a.textContent = t.dashboard;
+      else if (href.includes("impact.html")) a.textContent = t.impact;
+    });
+  }
+  const savedLang = localStorage.getItem("agricycle_lang");
+  if (savedLang && savedLang !== "en") applyUiLanguage(savedLang);
+
+  // Inject Edit Profile Modal
+  if (!document.getElementById("profileEditModal") && document.querySelector(".topbar")) {
+    const modal = document.createElement("div");
+    modal.className = "modal-overlay";
+    modal.id = "profileEditModal";
+    modal.innerHTML = `
+      <div class="modal-card" style="max-width:440px">
+        <button class="modal-close" onclick="closeProfileModal()">&times;</button>
+        <h3 style="margin-bottom:4px">👤 Edit Profile</h3>
+        <p class="muted" style="font-size:12px;margin-bottom:14px">Update your AgriCycle contact & farm/industry location.</p>
+        <form id="profileEditForm" style="display:grid;gap:10px">
+          <label style="font-size:12.5px;font-weight:700">Full Name<input type="text" id="profName" required style="width:100%;margin-top:4px;padding:9px;border:1px solid var(--line);border-radius:8px"></label>
+          <label style="font-size:12.5px;font-weight:700">Phone<input type="text" id="profPhone" style="width:100%;margin-top:4px;padding:9px;border:1px solid var(--line);border-radius:8px"></label>
+          <label style="font-size:12.5px;font-weight:700">Organization / Farm Name<input type="text" id="profOrg" style="width:100%;margin-top:4px;padding:9px;border:1px solid var(--line);border-radius:8px"></label>
+          <label style="font-size:12.5px;font-weight:700">Location / District<input type="text" id="profLoc" style="width:100%;margin-top:4px;padding:9px;border:1px solid var(--line);border-radius:8px"></label>
+          <button type="submit" class="btn btn-green" style="width:100%;margin-top:6px">Save Profile Changes</button>
+        </form>
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    window.openProfileModal = function() {
+      document.getElementById("profName").value = currentUser.name || "";
+      document.getElementById("profPhone").value = currentUser.phone || "";
+      document.getElementById("profOrg").value = currentUser.organization || "";
+      document.getElementById("profLoc").value = currentUser.location || "";
+      modal.classList.add("active");
+    };
+    window.closeProfileModal = function() {
+      modal.classList.remove("active");
+    };
+
+    document.getElementById("profileEditForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = document.getElementById("profName").value.trim();
+      const phone = document.getElementById("profPhone").value.trim();
+      const organization = document.getElementById("profOrg").value.trim();
+      const address = document.getElementById("profLoc").value.trim();
+      const token = window.getValidAgriCycleToken();
+
+      if (token) {
+        try {
+          const res = await fetch(`${window.getAgriCycleApiBase()}/api/auth/profile`, {
+            method: "PUT",
+            headers: getJsonAuthHeaders(),
+            body: JSON.stringify({ name, phone, organization, location: { address, lat: currentUser.lat, lng: currentUser.lng } })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) return showToast(data.message || "Profile update failed.", "error");
+        } catch (_) {
+          showToast("Backend unreachable for profile save.", "error");
+          return;
+        }
+      }
+
+      currentUser.name = name || currentUser.name;
+      currentUser.phone = phone;
+      currentUser.organization = organization;
+      currentUser.location = address || currentUser.location;
+      saveData("agricycle_active_user", currentUser);
+      window.refreshRoleBadgeDisplay?.();
+      closeProfileModal();
+      showToast("Profile updated successfully!", "success");
+    });
+  }
+}
