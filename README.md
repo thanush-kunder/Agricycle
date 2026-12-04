@@ -15,39 +15,43 @@ AgriCycle is a location-aware web exchange connecting agricultural waste generat
 ---
 
 ## 🛠️ Technology Stack
-* **Frontend:** React.js, Tailwind CSS / Vanilla CSS, Leaflet (Maps)
+* **Primary Frontend:** HTML5, CSS3, Vanilla JavaScript (`AgriCycle-Multipage/`), Leaflet (Maps) — served directly by Express on port `5000`
 * **Backend:** Node.js, Express.js, JWT (Authentication), Multer (Image Uploads)
-* **Database & Cloud:** MongoDB (Mongoose), Cloudinary (Image storage)
-* **AI & Algorithms:** Python, FastAPI, Pillow, NumPy, TensorFlow / PyTorch (CNN Quality Verification), Haversine Formula
+* **Database & Storage:** MongoDB (Mongoose), with automatic local JSON fallback (`server/data/store.json`) when offline
+* **AI & Algorithms:** Python (FastAPI, Pillow, NumPy) optional microservice + Google Gemini / Heuristic Analysis, Haversine Proximity Formula
 
 ---
 
 ## 📂 Project Architecture
 ```text
 agricycle/
-├── client/          # React Frontend application
-├── server/          # Node.js + Express REST API
-└── ai-service/      # Python AI services (CNN + Chatbot)
+├── AgriCycle-Multipage/  # Primary submitted frontend (served by Node/Express at /)
+├── server/               # Node.js + Express REST API + static frontend host
+├── ai-service/           # Optional Python FastAPI AI microservice
+└── client/               # Legacy React UI prototype (inactive; kept for reference only)
 ```
 
 ---
 
-## 🚀 Getting Started
+## 🚀 Getting Started (Single Recommended Setup)
 
 ### Prerequisites
 * [Node.js (v18+)](https://nodejs.org/)
-* [MongoDB](https://www.mongodb.com/) (Atlas or local instance)
-* [Python (v3.10+)](https://www.python.org/)
+* [MongoDB](https://www.mongodb.com/) (Atlas or local instance — optional; falls back to persistent local JSON store `server/data/store.json`)
+* [Python (v3.10+)](https://www.python.org/) *(optional, only needed if running `ai-service` separately)*
 
-### 1. Setup Backend (`server`)
+### 1. Configure & Start Backend + Primary Frontend (`server` + `AgriCycle-Multipage`)
+The Node.js server serves both the REST API (`/api/*`) and the primary `AgriCycle-Multipage/` frontend on the same port (`5000`).
 ```bash
 cd server
 npm install
-cp .env.example .env   # Configure your MONGO_URI and JWT_SECRET
-npm run dev
+cp .env.example .env   # Configure MONGO_URI, JWT_SECRET (required in production), and ALLOWED_ORIGINS
+npm start              # Or `npm run dev` for auto-reload with nodemon
 ```
+Once running, open **http://localhost:5000** in your browser.
 
-### 2. Setup AI Microservice (`ai-service`)
+### 2. (Optional) Start Python AI Microservice (`ai-service`)
+If omitted, the Node backend uses its configured Gemini API / local fallback directly.
 ```bash
 cd ai-service
 pip install -r requirements.txt
@@ -55,34 +59,25 @@ cp .env.example .env
 uvicorn main:app --reload --port 8000
 ```
 
-### 3. Setup Frontend (`client`)
-```bash
-cd client
-npm install
-npm run dev
-```
+> **Note on `client/`:** The `client/` folder is an early React prototype using mock data and is **not** part of the active build or deployment. Use `http://localhost:5000` (`AgriCycle-Multipage/`) for all testing and evaluation.
 
-### 4. Running Test Suites
+### 3. Running Test Suites
 ```bash
-# Server unit tests
+# Server unit & API route tests
 cd server
 npm test
 
-# Multi-user shared AI chatbot integration suite
-cd server
-node test/test_shared_chatbot.js
+# Consolidated integration & team mode tests
+node test/test_consolidated_integration.js
+node test/test_marketplace_chatbot_integration.js
 
-# Consolidated shared team mode simulation test
-cd server
-node test/test_shared_team_mode.js
-
-# AI Microservice test suite
-cd ai-service
+# AI Microservice test suite (requires ai-service dependencies installed)
+cd ../ai-service
 python test_ai_service.py
 ```
 
-### 5. AI Chatbot Team Setup
-For detailed setup instructions on running the AI chatbot locally or connecting to a teammate's shared backend, see [server/CHATBOT_SETUP_GUIDE.md](server/CHATBOT_SETUP_GUIDE.md).
+### 4. AI Chatbot Team Setup
+For detailed setup instructions on running the AI chatbot locally or connecting to a shared backend, see [server/CHATBOT_SETUP_GUIDE.md](server/CHATBOT_SETUP_GUIDE.md).
 
 ---
 

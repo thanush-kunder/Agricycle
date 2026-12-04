@@ -4,6 +4,9 @@ import User from '../models/User.js';
 import { isDBConnected } from '../config/db.js';
 import { memoryStore, persistMemoryStore } from '../utils/memoryStore.js';
 import { sendWelcomeEmail, sendPasswordResetCodeEmail } from '../utils/emailService.js';
+import { getJwtSecret } from '../config/auth.js';
+
+const PUBLIC_REGISTRATION_ROLES = new Set(['generator', 'utilizer']);
 
 /**
  * Generate JSON Web Token
@@ -13,13 +16,13 @@ import { sendWelcomeEmail, sendPasswordResetCodeEmail } from '../utils/emailServ
 const generateToken = (id) => {
   return jwt.sign(
     { id },
-    process.env.JWT_SECRET || 'agricycle_default_secret_dev',
+    getJwtSecret(),
     { expiresIn: '30d' }
   );
 };
 
 /**
- * @desc    Register a new user (generator / utilizer / admin)
+ * @desc    Register a new user (generator / utilizer)
  * @route   POST /api/auth/register
  * @access  Public
  */
@@ -34,6 +37,21 @@ export const registerUser = async (req, res) => {
         message: 'Please provide name, email, and password',
       });
     }
+
+    const requestedRole = role ? String(role).trim().toLowerCase() : 'generator';
+    if (requestedRole === 'admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Admin accounts cannot be created via public registration',
+      });
+    }
+    if (!PUBLIC_REGISTRATION_ROLES.has(requestedRole)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid role. Allowed roles are 'generator' or 'utilizer'",
+      });
+    }
+    role = requestedRole;
 
     if (password.length < 6) {
       return res.status(400).json({
@@ -454,7 +472,7 @@ export const resetPassword = async (req, res) => {
     if (token && !code) {
       const decoded = jwt.verify(
         String(token).trim(),
-        process.env.JWT_SECRET || 'agricycle_default_secret_dev'
+        getJwtSecret()
       );
       if (decoded.purpose !== 'password_reset') {
         return res.status(400).json({ success: false, message: 'Invalid reset token' });

@@ -100,30 +100,39 @@
     </section>
 
     <section class="container">
+      <div id="impactDataBanner" style="margin-bottom:16px;padding:10px 14px;border-radius:10px;border:1px solid var(--line);background:var(--paper);font-size:12.5px;color:var(--muted);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <span id="impactDataStatus">📊 Loading impact totals from completed exchanges...</span>
+        <span>Basis: <b>Completed exchanges only</b> · Fixed-factor estimates</span>
+      </div>
+
       <!-- High-Level Impact Cards -->
       <div class="impact-grid">
         <article class="impact-card">
           <span>🌾</span>
-          <strong>8,050 kg</strong>
-          <p>Total Agricultural Residue Diverted from Open Burning</p>
+          <strong id="impactDivertedVal">— kg</strong>
+          <p>Biomass Diverted (Completed Exchanges)</p>
         </article>
         <article class="impact-card">
           <span>🌱</span>
-          <strong>11,670 kg</strong>
-          <p>Greenhouse Gas (CO₂e) Emissions Prevented</p>
+          <strong id="impactCo2Val">— kg</strong>
+          <p>Estimated CO₂e Avoided (Fixed-Factor Estimate)</p>
         </article>
         <article class="impact-card">
           <span>🤝</span>
-          <strong>₹18,400+</strong>
-          <p>Secondary Value Generated for Rural Farmers</p>
+          <strong id="impactRevenueVal">₹—</strong>
+          <p>Completed Exchange Value for Farmers</p>
         </article>
       </div>
 
+      <p class="muted" style="font-size:12px;margin:-8px 0 24px;line-height:1.5">
+        ℹ️ <b>Assumptions &amp; Methodology:</b> Public totals above aggregate <b>completed exchanges only</b>. CO₂e and particulate figures are indicative planning estimates calculated using fixed conversion factors (e.g., ~1.45–1.46 kg CO₂e/kg residue not open-burnt), not direct physical emissions measurements.
+      </p>
+
       <!-- Interactive Stubble Burning & Carbon Calculator -->
       <div class="calculator-card">
-        <span class="eyebrow">INTERACTIVE OFFSET SIMULATOR</span>
-        <h2>Calculate Stubble Burning <em>Pollution Averted</em></h2>
-        <p class="muted" style="margin-bottom:24px">Simulate how much toxic smog and greenhouse gas is saved by repurposing agricultural residue instead of open burning.</p>
+        <span class="eyebrow">SCENARIO ESTIMATE SIMULATOR</span>
+        <h2>Estimate Stubble Burning <em>Pollution Averted</em></h2>
+        <p class="muted" style="margin-bottom:24px">Simulate indicative air-pollution and CO₂e offsets using fixed crop-specific conversion factors.</p>
 
         <div class="calc-grid">
           <div class="calc-controls">
@@ -147,19 +156,19 @@
           <div class="calc-stats-display">
             <div class="calc-stat-item">
               <strong id="calcCo2Val">7,250 kg</strong>
-              <span>CO₂e Avoided from Burning</span>
+              <span>Estimated CO₂e Avoided</span>
             </div>
             <div class="calc-stat-item">
               <strong id="calcPmVal">40.0 kg</strong>
-              <span>Toxic PM2.5 / PM10 Air Smog Prevented</span>
+              <span>Estimated PM2.5 / PM10 Prevented</span>
             </div>
             <div class="calc-stat-item">
               <strong id="calcCompostVal">3,250 kg</strong>
-              <span>Organic Compost Yield Potential</span>
+              <span>Estimated Compost Yield Potential</span>
             </div>
             <div class="calc-stat-item">
               <strong id="calcFarmersVal">6</strong>
-              <span>Farming Families Empowered</span>
+              <span>Est. Farming Families Supported (~800 kg/farm)</span>
             </div>
           </div>
         </div>

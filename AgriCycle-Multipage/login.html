@@ -570,18 +570,15 @@
           </button>
         </form>
 
-        <!-- Quick 1-Click Fast-Fill Options -->
-        <div class="demo-login-box">
-          <span>⚡ Fast Auto-Fill for Testing</span>
+        <!-- Quick 1-Click Fast-Fill Options (Local Development Only) -->
+        <div class="demo-login-box" id="demoLoginBox">
+          <span>⚡ Local Dev Auto-Fill (Demo Accounts)</span>
           <div class="demo-btns">
             <button type="button" class="demo-btn" onclick="quickFillDemo('farmer')">
               🌾 Auto-Fill as Farmer
             </button>
             <button type="button" class="demo-btn" onclick="quickFillDemo('customer')">
               🛒 Auto-Fill as Customer
-            </button>
-            <button type="button" class="demo-btn" onclick="quickFillDemo('admin')">
-              🛡️ Auto-Fill as Admin
             </button>
           </div>
         </div>
@@ -754,7 +751,16 @@
       }
     }
 
-    // Quick fill for testing & evaluation
+    // Hide demo auto-fill box on deployed non-local origins
+    (function() {
+      var box = document.getElementById("demoLoginBox");
+      var h = window.location.hostname;
+      if (box && h && h !== "localhost" && h !== "127.0.0.1") {
+        box.style.display = "none";
+      }
+    })();
+
+    // Quick fill for local development testing
     function quickFillDemo(role) {
       selectRole(role);
       const nameInput = document.getElementById("userNameInput");
@@ -766,11 +772,6 @@
         idInput.value = "farmer@agricycle.in";
         pwdInput.value = "farmer123";
         showToast("Auto-filled credentials for Farmer", "info");
-      } else if (role === "admin") {
-        nameInput.value = "Platform Admin";
-        idInput.value = "admin@agricycle.in";
-        pwdInput.value = "admin123";
-        showToast("Auto-filled credentials for Admin", "info");
       } else {
         if (!nameInput.value) nameInput.value = "Customer User";
         idInput.value = "contact@customer.in";

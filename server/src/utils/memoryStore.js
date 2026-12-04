@@ -5,7 +5,25 @@ import path from 'path';
 const defaultPasswordHash = bcrypt.hashSync('farmer123', 10);
 const customerPasswordHash = bcrypt.hashSync('customer123', 10);
 const leadPasswordHash = bcrypt.hashSync('123456', 10);
-const adminPasswordHash = bcrypt.hashSync('admin123', 10);
+
+const isProdEnv = () => process.env.NODE_ENV === 'production';
+
+const buildDemoAdminUser = () => ({
+  _id: '6614a0000000000000000004',
+  name: 'Platform Admin',
+  email: 'admin@agricycle.in',
+  phone: '9900011223',
+  password: bcrypt.hashSync('admin123', 10),
+  role: 'admin',
+  organization: 'AgriCycle Governance',
+  location: { address: 'Bengaluru, Karnataka', lat: 12.9716, lng: 77.5946 },
+  isVerified: true,
+  isSuspended: false,
+  createdAt: new Date().toISOString(),
+  matchPassword: async function (pwd) {
+    return await bcrypt.compare(pwd, this.password);
+  },
+});
 
 let persistenceFilePath = null;
 
@@ -24,7 +42,7 @@ export const memoryStore = {
       isSuspended: false,
       createdAt: new Date().toISOString(),
       matchPassword: async function (pwd) {
-        return pwd === '123456' || (await bcrypt.compare(pwd, this.password));
+        return await bcrypt.compare(pwd, this.password);
       },
     },
     {
@@ -40,7 +58,7 @@ export const memoryStore = {
       isSuspended: false,
       createdAt: new Date().toISOString(),
       matchPassword: async function (pwd) {
-        return pwd === 'farmer123' || (await bcrypt.compare(pwd, this.password));
+        return await bcrypt.compare(pwd, this.password);
       },
     },
     {
@@ -56,25 +74,10 @@ export const memoryStore = {
       isSuspended: false,
       createdAt: new Date().toISOString(),
       matchPassword: async function (pwd) {
-        return pwd === 'customer123' || (await bcrypt.compare(pwd, this.password));
+        return await bcrypt.compare(pwd, this.password);
       },
     },
-    {
-      _id: '6614a0000000000000000004',
-      name: 'Platform Admin',
-      email: 'admin@agricycle.in',
-      phone: '9900011223',
-      password: adminPasswordHash,
-      role: 'admin',
-      organization: 'AgriCycle Governance',
-      location: { address: 'Bengaluru, Karnataka', lat: 12.9716, lng: 77.5946 },
-      isVerified: true,
-      isSuspended: false,
-      createdAt: new Date().toISOString(),
-      matchPassword: async function (pwd) {
-        return pwd === 'admin123' || (await bcrypt.compare(pwd, this.password));
-      },
-    },
+    ...(!isProdEnv() ? [buildDemoAdminUser()] : []),
   ],
   listings: [
     {
@@ -358,22 +361,12 @@ export function enableMemoryPersistence(filePath) {
     if (fs.existsSync(filePath)) {
       const saved = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
       if (Array.isArray(saved.users) && saved.users.length > 0) {
-        memoryStore.users = saved.users.map(attachUserHelpers);
-        // Ensure default admin account exists even when loading older store files
-        if (!memoryStore.users.some(u => u.email === 'admin@agricycle.in')) {
-          memoryStore.users.push(attachUserHelpers({
-            _id: '6614a0000000000000000004',
-            name: 'Platform Admin',
-            email: 'admin@agricycle.in',
-            phone: '9900011223',
-            password: adminPasswordHash,
-            role: 'admin',
-            organization: 'AgriCycle Governance',
-            location: { address: 'Bengaluru, Karnataka', lat: 12.9716, lng: 77.5946 },
-            isVerified: true,
-            isSuspended: false,
-            createdAt: new Date().toISOString(),
-          }));
+        memoryStore.users = saved.users
+          .filter(u => !(isProdEnv() && u.email === 'admin@agricycle.in'))
+          .map(attachUserHelpers);
+        // Seed local dev demo admin only in non-production environments
+        if (!isProdEnv() && !memoryStore.users.some(u => u.email === 'admin@agricycle.in')) {
+          memoryStore.users.push(buildDemoAdminUser());
         }
       }
       if (Array.isArray(saved.listings)) memoryStore.listings = saved.listings;

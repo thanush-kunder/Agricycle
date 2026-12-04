@@ -13,9 +13,13 @@ services:
         value: production
       - key: PORT
         value: 10000
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MONGO_URI
+        sync: false
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
         value: gemini-3-flash-preview
       - key: ALLOWED_ORIGINS
-        value: "*"
+        sync: false

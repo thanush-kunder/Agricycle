@@ -53,9 +53,13 @@ PAGES & ARCHITECTURE:
    - United Nations Sustainable Development Goals (SDG 12, SDG 13, SDG 8, SDG 15) alignment
 
 
-RUNNING THE PROJECT:
-1. Open the "AgriCycle-Multipage" folder in VS Code.
-2. Right-click index.html -> "Open with Live Server".
-3. The Sign In page will open FIRST!
-   - You can test with 1-click demo login, or click "Explore Platform as Guest ↗" to browse directly.
+RUNNING THE PROJECT (RECOMMENDED UNIFIED SETUP):
+1. Start the Node.js backend from the repository root:
+   cd server
+   npm install
+   npm start
+2. Open http://localhost:5000 in your browser.
+   - Express serves AgriCycle-Multipage/ directly alongside all /api/* routes.
+   - In local development, you can use the Farmer/Customer auto-fill buttons on index.html or register a new account.
+   - Optional: Start `ai-service` on port 8000 if testing the standalone Python microservice.
 ================================================================================

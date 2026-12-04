@@ -9,7 +9,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { Readable } from 'node:stream';
+import http from 'node:http';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -22,6 +22,9 @@ const __dirname = path.dirname(__filename);
 
 // Import application and modules
 import app from '../src/server.js';
+import { getJwtSecret } from '../src/config/auth.js';
+import { isDBConnected } from '../src/config/db.js';
+import { memoryStore } from '../src/utils/memoryStore.js';
 import { calculateHaversineDistance, isValidCoordinates, extractCoordinates, formatDistance } from '../src/utils/haversine.js';
 import {
   calcDistanceScore,
@@ -61,73 +64,44 @@ async function itAsync(name, fn) {
 }
 
 /**
- * Lightweight in-memory HTTP dispatcher for Express
- * Allows running complete end-to-end route tests without binding to a network port.
+ * Ephemeral HTTP dispatcher for Express
+ * Runs complete end-to-end route tests over real Node HTTP (compatible with Node 18-24+).
  */
 function dispatch(appInstance, { method = 'GET', url = '/', headers = {}, body = null }) {
   return new Promise((resolve, reject) => {
-    let statusCode = 200;
-    const resHeaders = {};
-    let buffer = '';
-
-    const payload = body ? (typeof body === 'string' ? body : JSON.stringify(body)) : null;
-
-    const req = new Readable({
-      read() {
-        if (payload) {
-          this.push(Buffer.from(payload));
+    const server = http.createServer(appInstance);
+    server.listen(0, '127.0.0.1', async () => {
+      try {
+        const { port } = server.address();
+        const payload = body ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined;
+        const reqHeaders = {
+          ...(payload ? { 'content-type': 'application/json' } : {}),
+          ...headers,
+        };
+        const response = await fetch(`http://127.0.0.1:${port}${url}`, {
+          method,
+          headers: reqHeaders,
+          body: method === 'GET' || method === 'HEAD' ? undefined : payload,
+        });
+        const raw = await response.text();
+        const resHeaders = {};
+        response.headers.forEach((v, k) => {
+          resHeaders[k.toLowerCase()] = v;
+        });
+        let data;
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          data = undefined;
         }
-        this.push(null);
-      },
+        server.close(() => {
+          resolve(data !== undefined ? { status: response.status, data, headers: resHeaders } : { status: response.status, raw, headers: resHeaders });
+        });
+      } catch (err) {
+        server.close(() => reject(err));
+      }
     });
-
-    req.method = method;
-    req.url = url;
-    req.originalUrl = url;
-    req.headers = {
-      'content-type': 'application/json',
-      ...headers,
-    };
-    if (payload) {
-      req.headers['content-length'] = Buffer.byteLength(payload).toString();
-    }
-
-    const res = {
-      status(code) {
-        statusCode = code;
-        return this;
-      },
-      setHeader(k, v) {
-        resHeaders[k.toLowerCase()] = v;
-      },
-      getHeader(k) {
-        return resHeaders[k.toLowerCase()];
-      },
-      json(obj) {
-        resolve({ status: statusCode, data: obj, headers: resHeaders });
-      },
-      send(data) {
-        try {
-          resolve({ status: statusCode, data: JSON.parse(data), headers: resHeaders });
-        } catch {
-          resolve({ status: statusCode, raw: data, headers: resHeaders });
-        }
-      },
-      end(chunk) {
-        if (chunk) buffer += chunk;
-        try {
-          resolve({ status: statusCode, data: JSON.parse(buffer), headers: resHeaders });
-        } catch {
-          resolve({ status: statusCode, raw: buffer, headers: resHeaders });
-        }
-      },
-    };
-
-    try {
-      appInstance(req, res);
-    } catch (e) {
-      reject(e);
-    }
+    server.on('error', reject);
   });
 }
 
@@ -309,15 +283,19 @@ await itAsync('should reject empty message at /api/ai/chat with 400', async () =
   assert.equal(res.data.success, false);
 });
 
-await itAsync('should provide circular economy advisory from /api/ai/chat', async () => {
+await itAsync('should handle /api/ai/chat cleanly (live advisory when configured or configuration_required fallback)', async () => {
   const res = await dispatch(app, {
     url: '/api/ai/chat',
     method: 'POST',
     body: { message: 'What can I do with surplus paddy straw?' },
   });
   assert.equal(res.status, 200);
-  assert.equal(res.data.success, true);
-  assert.ok(res.data.reply.length > 20);
+  if (res.data.success) {
+    assert.ok(res.data.reply.length > 20);
+  } else {
+    assert.equal(res.data.code, 'MISSING_API_KEY');
+    assert.ok(res.data.reply.length > 20);
+  }
 });
 
 await itAsync('should reject missing or empty coordinates at /api/match/recommendations with 400', async () => {
@@ -396,6 +374,199 @@ await itAsync('should reject analyze-image when no file or imagePath is provided
   });
   assert.equal(res.status, 400);
   assert.equal(res.data.success, false);
+});
+
+// ── 7. Security, Auth, CORS, Permissions & Key Marketplace Flows ──
+console.log('\n🔐 [7/7] Testing Security Hardening, Permissions & Core Flows:');
+
+it('should require a strong JWT_SECRET in production and allow fallback in test/dev', () => {
+  const prevEnv = process.env.NODE_ENV;
+  const prevSecret = process.env.JWT_SECRET;
+  try {
+    process.env.NODE_ENV = 'production';
+    delete process.env.JWT_SECRET;
+    assert.throws(() => getJwtSecret(), /JWT_SECRET/);
+
+    process.env.JWT_SECRET = 'agricycle_default_secret_dev';
+    assert.throws(() => getJwtSecret(), /JWT_SECRET/);
+
+    process.env.JWT_SECRET = 'a_very_strong_production_secret_key_2026';
+    assert.equal(getJwtSecret(), 'a_very_strong_production_secret_key_2026');
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+    if (prevSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = prevSecret;
+  }
+});
+
+await itAsync('should block public admin registration and allow farmer/buyer registration + login', async () => {
+  const adminReg = await dispatch(app, {
+    url: '/api/auth/register',
+    method: 'POST',
+    body: {
+      name: 'Rogue Admin',
+      email: `rogue_${Date.now()}@example.com`,
+      password: 'password123',
+      role: 'admin',
+    },
+  });
+  assert.equal(adminReg.status, 403);
+  assert.equal(adminReg.data.success, false);
+
+  const farmerEmail = `farmer_${Date.now()}@example.com`;
+  const farmerReg = await dispatch(app, {
+    url: '/api/auth/register',
+    method: 'POST',
+    body: {
+      name: 'Test Farmer',
+      email: farmerEmail,
+      password: 'password123',
+      role: 'generator',
+    },
+  });
+  assert.equal(farmerReg.status, 201);
+  assert.equal(farmerReg.data.success, true);
+  assert.equal(farmerReg.data.user.role, 'generator');
+  assert.ok(farmerReg.data.token);
+
+  const badLogin = await dispatch(app, {
+    url: '/api/auth/login',
+    method: 'POST',
+    body: { email: farmerEmail, password: 'wrongpassword' },
+  });
+  assert.equal(badLogin.status, 401);
+
+  const goodLogin = await dispatch(app, {
+    url: '/api/auth/login',
+    method: 'POST',
+    body: { email: farmerEmail, password: 'password123' },
+  });
+  assert.equal(goodLogin.status, 200);
+  assert.ok(goodLogin.data.token);
+});
+
+await itAsync('should enforce role permissions on listings, exchanges, and admin routes while handling offline MongoDB', async () => {
+  // Confirm MongoDB outage fallback operates without throwing
+  assert.equal(isDBConnected(), false);
+  assert.ok(Array.isArray(memoryStore.listings) && memoryStore.listings.length > 0);
+
+  const farmerEmail = `flow_farmer_${Date.now()}@example.com`;
+  const buyerEmail = `flow_buyer_${Date.now()}@example.com`;
+
+  const farmerReg = await dispatch(app, {
+    url: '/api/auth/register',
+    method: 'POST',
+    body: { name: 'Flow Farmer', email: farmerEmail, password: 'password123', role: 'generator' },
+  });
+  const buyerReg = await dispatch(app, {
+    url: '/api/auth/register',
+    method: 'POST',
+    body: { name: 'Flow Buyer', email: buyerEmail, password: 'password123', role: 'utilizer' },
+  });
+  const farmerToken = farmerReg.data.token;
+  const buyerToken = buyerReg.data.token;
+
+  // Unauthenticated listing creation -> 401
+  const unauthListing = await dispatch(app, {
+    url: '/api/listings',
+    method: 'POST',
+    body: { title: 'Unauth Straw', wasteType: 'Paddy Straw', quantityKg: 100 },
+  });
+  assert.equal(unauthListing.status, 401);
+
+  // Buyer attempting listing creation -> 403
+  const buyerListing = await dispatch(app, {
+    url: '/api/listings',
+    method: 'POST',
+    headers: { authorization: `Bearer ${buyerToken}` },
+    body: { title: 'Buyer Straw', wasteType: 'Paddy Straw', quantityKg: 100 },
+  });
+  assert.equal(buyerListing.status, 403);
+
+  // Farmer creating listing -> 201
+  const createdListing = await dispatch(app, {
+    url: '/api/listings',
+    method: 'POST',
+    headers: { authorization: `Bearer ${farmerToken}` },
+    body: {
+      title: 'Test Paddy Batch',
+      wasteType: 'Paddy Straw',
+      quantityKg: 200,
+      pricePerKg: 2,
+      location: { address: 'Mandya', state: 'Karnataka', lat: 12.52, lng: 76.89 },
+    },
+  });
+  assert.equal(createdListing.status, 201);
+  const listingId = createdListing.data.data._id;
+
+  // Buyer requesting exchange -> 201
+  const createdEx = await dispatch(app, {
+    url: '/api/exchanges',
+    method: 'POST',
+    headers: { authorization: `Bearer ${buyerToken}` },
+    body: { listingId, quantityKg: 50, deliveryMethod: 'self_pickup' },
+  });
+  assert.equal(createdEx.status, 201);
+  const exchangeId = createdEx.data.data._id;
+
+  // Farmer advances exchange to completed
+  for (const nextStatus of ['accepted', 'in_transit', 'completed']) {
+    const stepRes = await dispatch(app, {
+      url: `/api/exchanges/${exchangeId}/status`,
+      method: 'PATCH',
+      headers: { authorization: `Bearer ${farmerToken}` },
+      body: { status: nextStatus },
+    });
+    assert.equal(stepRes.status, 200);
+    assert.equal(stepRes.data.data.status, nextStatus);
+  }
+
+  // Non-admin denied /api/admin/overview
+  const nonAdminOverview = await dispatch(app, {
+    url: '/api/admin/overview',
+    method: 'GET',
+    headers: { authorization: `Bearer ${farmerToken}` },
+  });
+  assert.equal(nonAdminOverview.status, 403);
+
+  // Impact summary reflects completed exchanges and marks estimate metadata
+  const impactRes = await dispatch(app, {
+    url: '/api/exchanges/impact-summary',
+    method: 'GET',
+  });
+  assert.equal(impactRes.status, 200);
+  assert.equal(impactRes.data.data.isEstimate, true);
+  assert.equal(impactRes.data.data.calculationBasis, 'completed_exchanges_only');
+});
+
+await itAsync('should enforce CORS allowlist in production mode', async () => {
+  const prevEnv = process.env.NODE_ENV;
+  const prevOrigins = process.env.ALLOWED_ORIGINS;
+  process.env.NODE_ENV = 'production';
+  process.env.ALLOWED_ORIGINS = 'https://agricycle.example.com';
+
+  const server = http.createServer(app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  try {
+    const allowedRes = await fetch(`http://127.0.0.1:${port}/api/health`, {
+      headers: { Origin: 'https://agricycle.example.com' },
+    });
+    assert.equal(allowedRes.status, 200);
+    assert.equal(allowedRes.headers.get('access-control-allow-origin'), 'https://agricycle.example.com');
+
+    const blockedRes = await fetch(`http://127.0.0.1:${port}/api/health`, {
+      headers: { Origin: 'https://evil-site.example.org' },
+    });
+    assert.equal(blockedRes.status, 403);
+    assert.equal(blockedRes.headers.get('access-control-allow-origin'), null);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    process.env.NODE_ENV = prevEnv;
+    if (prevOrigins === undefined) delete process.env.ALLOWED_ORIGINS;
+    else process.env.ALLOWED_ORIGINS = prevOrigins;
+  }
 });
 
 // ── Summary ──

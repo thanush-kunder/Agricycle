@@ -1,3 +1,7 @@
+/**
+ * NOTE: Legacy React prototype (inactive / not used in the active build).
+ * The primary submitted frontend is `AgriCycle-Multipage/` served by `server/src/server.js`.
+ */
 import React, { useState, useEffect } from 'react';
 import { MOCK_LISTINGS } from './mockData.js';
 
