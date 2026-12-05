@@ -582,6 +582,26 @@ function normalizeBackendExchange(ex) {
   };
 }
 
+window.agricycleDataMode = {
+  listingsLive: false,
+  exchangesLive: false,
+};
+
+function isSampleRecord(id) {
+  const s = String(id || "");
+  return s.startsWith("lst_") || s.startsWith("REQ-") || s.startsWith("ana_");
+}
+
+function renderDataModeBanner(isLive, label) {
+  const badgeStyle = isLive
+    ? "background:rgba(43,119,74,0.12);color:var(--green);border:1px solid rgba(43,119,74,0.28);"
+    : "background:rgba(217,119,6,0.12);color:#b45309;border:1px solid rgba(217,119,6,0.35);";
+  const text = isLive
+    ? `🟢 Live Backend Data — ${label}`
+    : `🟡 Sample / Offline Demo Data — ${label} (showing cached/sample records because backend or sign-in is offline)`;
+  return `<div style="${badgeStyle}padding:10px 14px;border-radius:10px;font-size:12.5px;font-weight:600;margin-bottom:16px">${text}</div>`;
+}
+
 /**
  * Fetches live marketplace listings from the backend and updates local cache.
  */
@@ -592,6 +612,7 @@ async function syncListingsFromBackend(onUpdated) {
     const payload = await res.json();
     if (payload?.success && Array.isArray(payload.data)) {
       listings = payload.data.map(normalizeBackendListing);
+      window.agricycleDataMode.listingsLive = true;
       saveData("agricycle_listings", listings);
       if (typeof onUpdated === "function") onUpdated();
       return true;
@@ -616,6 +637,7 @@ async function syncExchangesFromBackend(onUpdated) {
     const payload = await res.json();
     if (payload?.success && Array.isArray(payload.data)) {
       requests = payload.data.map(normalizeBackendExchange);
+      window.agricycleDataMode.exchangesLive = true;
       saveData("agricycle_requests", requests);
       if (typeof onUpdated === "function") onUpdated();
       return true;
@@ -857,7 +879,8 @@ function initBrowsePage() {
     }
 
     if (resultsCount) {
-      resultsCount.textContent = `Showing ${filtered.length} material listing${filtered.length === 1 ? "" : "s"} across Karnataka`;
+      const modeTag = window.agricycleDataMode.listingsLive ? "Live Backend" : "Sample Demo Data";
+      resultsCount.textContent = `Showing ${filtered.length} material listing${filtered.length === 1 ? "" : "s"} across Karnataka (${modeTag})`;
     }
     if (emptyState) {
       emptyState.classList.toggle("hidden", filtered.length > 0);
@@ -868,8 +891,11 @@ function initBrowsePage() {
       const card = document.createElement("article");
       card.className = "card";
 
-      const badgeHtml = item.verified
-        ? `<div class="card-badge-top"><span class="ai-badge">✓ AI Verified (${item.qualityGrade || 'Grade A'})</span></div>`
+      const sampleTag = isSampleRecord(item.id)
+        ? `<span class="ai-badge" style="background:#fffbeb;color:#b45309;border-color:#fcd34d">Sample Data</span>`
+        : "";
+      const badgeHtml = (item.verified || sampleTag)
+        ? `<div class="card-badge-top">${item.verified ? `<span class="ai-badge">✓ AI Verified (${item.qualityGrade || 'Grade A'})</span>` : ""}${sampleTag}</div>`
         : "";
 
       const priceDisplay = item.type === "Sell" ? `₹${item.price}<small>/kg</small>` : item.type;
@@ -1123,17 +1149,15 @@ function initDashboard() {
   });
 
   window.renderDashboard = function() {
-    // Calculate live aggregated metrics
+    // Calculate aggregated metrics from completed exchanges only (no artificial demo baseline inflation)
     const totalListings = listings.length;
-    const totalDivertedKg = requests
-      .filter(r => r.status === "completed" || r.status === "in_transit")
-      .reduce((sum, r) => sum + r.quantity, 0) + 2450; // demo baseline
+    const completedRequests = requests.filter(r => r.status === "completed");
+    const totalDivertedKg = completedRequests.reduce((sum, r) => sum + Number(r.quantity || 0), 0);
 
     const pendingRequests = requests.filter(r => r.status === "pending").length;
-    const co2SavedKg = Math.round(totalDivertedKg * 1.45); // 1.45 kg CO2e per kg straw not burned
-    const revenueGenerated = requests
-      .filter(r => r.status === "completed")
-      .reduce((sum, r) => sum + r.totalAmount, 0) + 14200;
+    const co2SavedKg = Math.round(totalDivertedKg * 1.45); // Fixed-factor estimate: 1.45 kg CO2e per kg straw not burned
+    const revenueGenerated = completedRequests.reduce((sum, r) => sum + Number(r.totalAmount || 0), 0);
+    const isLiveDashboard = window.agricycleDataMode.listingsLive && window.agricycleDataMode.exchangesLive;
 
     // Crop Distribution Data
     const cropTotals = {};
@@ -1339,11 +1363,12 @@ function initDashboard() {
     }
 
     container.innerHTML = `
+      ${renderDataModeBanner(isLiveDashboard, "Completed-exchange KPIs & fixed-factor CO₂e estimates")}
       <div class="dashboard-kpi-grid">
         <div class="kpi-card emerald">
           <div class="kpi-icon">♻️</div>
           <div class="kpi-value">${totalDivertedKg.toLocaleString()} kg</div>
-          <div class="kpi-label">Agricultural Waste Diverted</div>
+          <div class="kpi-label">Biomass Diverted (Completed Only)</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-icon">🌾</div>
@@ -1357,8 +1382,8 @@ function initDashboard() {
         </div>
         <div class="kpi-card sky">
           <div class="kpi-icon">🌱</div>
-          <div class="kpi-value">${co2SavedKg.toLocaleString()} kg</div>
-          <div class="kpi-label">CO₂ Emissions Avoided</div>
+          <div class="kpi-value">~${co2SavedKg.toLocaleString()} kg</div>
+          <div class="kpi-label">Est. CO₂ Avoided (1.45× factor)</div>
         </div>
       </div>
 
@@ -1592,9 +1617,13 @@ function initRequestsPage() {
         ? `<br><small style="color:var(--green);font-weight:700">Offer: ₹${r.proposedPricePerKg}/kg</small>`
         : `<br><small class="muted">₹${r.unitPrice || 0}/kg • Total ₹${Number(r.totalAmount || 0).toLocaleString("en-IN")}</small>`;
 
+      const sampleBadge = isSampleRecord(r.id)
+        ? ` <span class="pill exchange" style="font-size:10px;padding:2px 6px">Sample</span>`
+        : "";
+
       return `
         <tr>
-          <td><b>${r.id}</b></td>
+          <td><b>${r.id}</b>${sampleBadge}</td>
           <td><b>${r.material}</b><br><small class="muted">${r.location}</small></td>
           <td>${r.quantity} kg${priceInfo}</td>
           <td>
@@ -2959,6 +2988,46 @@ function initImpactCalculator() {
   const compostEl = document.getElementById("calcCompostVal");
   const farmersEl = document.getElementById("calcFarmersVal");
 
+  // Populate top public impact cards from completed exchanges only
+  const divertedEl = document.getElementById("impactDivertedVal");
+  const publicCo2El = document.getElementById("impactCo2Val");
+  const revenueEl = document.getElementById("impactRevenueVal");
+  const statusEl = document.getElementById("impactDataStatus");
+
+  async function loadPublicImpactTotals() {
+    if (!divertedEl && !publicCo2El && !revenueEl) return;
+    try {
+      const res = await fetch(`${window.getAgriCycleApiBase()}/api/exchanges/impact-summary`);
+      if (res.ok) {
+        const payload = await res.json();
+        const d = payload?.data;
+        if (payload?.success && d) {
+          if (divertedEl) divertedEl.textContent = `${Number(d.totalBiomassDivertedKg || 0).toLocaleString()} kg`;
+          if (publicCo2El) publicCo2El.textContent = `~${Number(d.totalCo2MitigatedKg || 0).toLocaleString()} kg`;
+          if (revenueEl) revenueEl.textContent = `₹${Number(d.totalFarmerRevenueRs || 0).toLocaleString("en-IN")}`;
+          if (statusEl) {
+            const storageLabel = d.storageMode === "mongodb" ? "MongoDB" : "Persistent Store";
+            statusEl.textContent = `🟢 Live Backend Totals (${storageLabel} · ${d.totalExchangesCompleted || 0} completed exchange${d.totalExchangesCompleted === 1 ? "" : "s"})`;
+          }
+          return;
+        }
+      }
+    } catch (_) {}
+
+    // Offline fallback: compute strictly from completed sample/cached exchanges
+    const completedLocal = requests.filter(r => r.status === "completed");
+    const localKg = completedLocal.reduce((s, r) => s + Number(r.quantity || 0), 0);
+    const localCo2 = Math.round(localKg * 1.45);
+    const localRev = completedLocal.reduce((s, r) => s + Number(r.totalAmount || 0), 0);
+    if (divertedEl) divertedEl.textContent = `${localKg.toLocaleString()} kg`;
+    if (publicCo2El) publicCo2El.textContent = `~${localCo2.toLocaleString()} kg`;
+    if (revenueEl) revenueEl.textContent = `₹${localRev.toLocaleString("en-IN")}`;
+    if (statusEl) {
+      statusEl.textContent = `🟡 Sample / Offline Demo Totals (${completedLocal.length} completed sample exchange${completedLocal.length === 1 ? "" : "s"})`;
+    }
+  }
+  loadPublicImpactTotals();
+
   if (!slider) return;
 
   function updateCalc() {
@@ -4273,10 +4342,29 @@ function setupAgriBot() {
   });
 }
 
+function initHomeMetrics() {
+  const biomassEl = document.getElementById("homeBiomassListed");
+  const districtsEl = document.getElementById("homeDistrictsCount");
+  const badgeEl = document.getElementById("homeMetricsBadge");
+  if (!biomassEl && !districtsEl) return;
+
+  function renderHomeStats() {
+    const totalKg = listings.reduce((sum, l) => sum + Number(l.availableQuantity ?? l.quantity ?? 0), 0);
+    const districtCount = new Set(listings.map(l => (l.location || "").split(",")[0].trim()).filter(Boolean)).size;
+    if (biomassEl) biomassEl.textContent = `${totalKg.toLocaleString()} kg`;
+    if (districtsEl) districtsEl.textContent = `${districtCount} District${districtCount === 1 ? "" : "s"}`;
+    if (badgeEl) badgeEl.textContent = window.agricycleDataMode.listingsLive ? "(Live)" : "(Sample)";
+  }
+
+  renderHomeStats();
+  syncListingsFromBackend(renderHomeStats);
+}
+
 // ==========================================================================
 // 11. Page Initialization Router
 // ==========================================================================
 document.addEventListener("DOMContentLoaded", () => {
+  initHomeMetrics();
   initBrowsePage();
   initDashboard();
   initRequestsPage();

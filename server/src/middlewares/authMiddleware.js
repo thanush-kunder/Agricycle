@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import { isDBConnected } from '../config/db.js';
 import { memoryStore } from '../utils/memoryStore.js';
+import { getJwtSecret } from '../config/auth.js';
 
 /**
  * Middleware to protect routes and verify JWT token
@@ -18,7 +19,7 @@ export const protect = async (req, res, next) => {
       token = req.headers.authorization.split(' ')[1];
 
       // Verify token
-      const decoded = jwt.verify(token, process.env.JWT_SECRET || 'agricycle_default_secret_dev');
+      const decoded = jwt.verify(token, getJwtSecret());
 
       // Attach user object to request (excluding password)
       if (isDBConnected()) {
@@ -88,7 +89,7 @@ export const optionalAuth = async (req, res, next) => {
     const token = authHeader.split(' ')[1];
     if (!token) return next();
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'agricycle_default_secret_dev');
+    const decoded = jwt.verify(token, getJwtSecret());
 
     if (isDBConnected()) {
       try {

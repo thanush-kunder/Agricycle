@@ -13,6 +13,7 @@ import aiRoutes from './routes/aiRoutes.js';
 import wasteAnalysisRoutes from './routes/wasteAnalysisRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
 import { enableMemoryPersistence } from './utils/memoryStore.js';
+import { getJwtSecret } from './config/auth.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,40 +25,67 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 
 // Configurable & secure CORS middleware for Local Development & Shared Production Deployments
-const envOrigins = (process.env.ALLOWED_ORIGINS || '')
-  .split(',')
-  .map(s => s.trim())
-  .filter(Boolean);
+const isProduction = () => process.env.NODE_ENV === 'production';
 
-const allowedOrigins = [
-  'http://localhost:3000',
-  'http://localhost:5000',
-  'http://localhost:5173',
-  'http://localhost:5500',
-  'http://127.0.0.1:3000',
-  'http://127.0.0.1:5000',
-  'http://127.0.0.1:5173',
-  'http://127.0.0.1:5500',
-  process.env.CLIENT_URL,
-  ...envOrigins,
-].filter(Boolean);
+const getAllowedOrigins = () => {
+  const envOrigins = (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(origin => origin && origin !== '*');
+
+  const devOrigins = isProduction()
+    ? []
+    : [
+        'http://localhost:3000',
+        'http://localhost:5000',
+        'http://localhost:5173',
+        'http://localhost:5500',
+        'http://127.0.0.1:3000',
+        'http://127.0.0.1:5000',
+        'http://127.0.0.1:5173',
+        'http://127.0.0.1:5500',
+      ];
+
+  return [
+    ...devOrigins,
+    process.env.CLIENT_URL,
+    process.env.RENDER_EXTERNAL_URL,
+    ...envOrigins,
+  ]
+    .filter(Boolean)
+    .map(o => String(o).trim().replace(/\/+$/, ''));
+};
 
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Allow requests with no origin (e.g. mobile apps, curl, server-to-server) or matching origins
+      // Allow requests with no origin (same-origin, curl, server-to-server, mobile apps)
       if (!origin) return callback(null, true);
 
-      const isLocalhost = origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:');
-      const isLan = origin.startsWith('http://192.168.') || origin.startsWith('http://10.') || /^http:\/\/172\.(1[6-9]|2[0-9]|3[0-1])\./.test(origin);
-      const isDeployedPlatform = /\.(onrender\.com|vercel\.app|netlify\.app|github\.io)$/i.test(new URL(origin).hostname);
+      const normalizedOrigin = String(origin).trim().replace(/\/+$/, '');
+      const allowedOrigins = getAllowedOrigins();
 
-      if (allowedOrigins.includes(origin) || isLocalhost || isLan || isDeployedPlatform) {
-        callback(null, true);
-      } else {
-        // Permissive fallback so team members can access during collaborative development
-        callback(null, true);
+      if (allowedOrigins.includes(normalizedOrigin)) {
+        return callback(null, true);
       }
+
+      if (!isProduction()) {
+        const isLocalhost =
+          normalizedOrigin.startsWith('http://localhost:') ||
+          normalizedOrigin.startsWith('http://127.0.0.1:');
+        const isLan =
+          normalizedOrigin.startsWith('http://192.168.') ||
+          normalizedOrigin.startsWith('http://10.') ||
+          /^http:\/\/172\.(1[6-9]|2[0-9]|3[0-1])\./.test(normalizedOrigin);
+
+        if (isLocalhost || isLan) {
+          return callback(null, true);
+        }
+      }
+
+      const corsErr = new Error(`Origin ${origin} is not allowed by CORS`);
+      corsErr.statusCode = 403;
+      return callback(corsErr);
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -152,8 +180,11 @@ app.use((req, res) => {
 
 // Global error handling middleware
 app.use((err, req, res, next) => {
-  console.error('Unhandled Server Error:', err.stack);
-  res.status(500).json({
+  const statusCode = err.statusCode || 500;
+  if (statusCode >= 500) {
+    console.error('Unhandled Server Error:', err.stack);
+  }
+  res.status(statusCode).json({
     success: false,
     message: err.message || 'Internal Server Error',
   });
@@ -162,6 +193,8 @@ app.use((err, req, res, next) => {
 // Start server if launched directly
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
 if (isMainModule) {
+  // Fail fast in production if JWT_SECRET is missing or insecure
+  getJwtSecret();
   enableMemoryPersistence(path.join(__dirname, '../data/store.json'));
   connectDB();
   app.listen(PORT, '0.0.0.0', () => {

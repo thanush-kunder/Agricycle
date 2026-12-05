@@ -210,6 +210,15 @@ async function deliverEmail({ to, subject, text, html, label = 'Email' }) {
     }
   }
 
+  if (process.env.NODE_ENV === 'test') {
+    return {
+      success: true,
+      delivered: false,
+      simulated: true,
+      message: 'Test mode simulated email delivery.',
+    };
+  }
+
   // Fallback to Ethereal test inbox when real SMTP credentials are not configured
   try {
     const testAccount = await Promise.race([

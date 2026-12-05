@@ -546,6 +546,11 @@ export const getImpactSummary = async (req, res) => {
         totalExchangesCompleted: totalTransactions,
         totalFarmerRevenueRs: Number(totalFarmerRevenue.toFixed(2)),
         wasteTypeBreakdown: wasteTypeMap,
+        isEstimate: true,
+        calculationBasis: 'completed_exchanges_only',
+        storageMode: isDBConnected() ? 'mongodb' : 'in_memory',
+        methodologyNote:
+          'Calculated from completed exchanges only using fixed conversion factors (default 1.46 kg CO2e/kg diverted). Indicative estimate, not a direct field measurement.',
       },
     });
   } catch (error) {
