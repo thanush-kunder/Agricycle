@@ -21,8 +21,13 @@ const connectDB = async () => {
     return;
   }
 
+  const isRemoteUri =
+    uri.startsWith('mongodb+srv://') ||
+    (!uri.includes('127.0.0.1') && !uri.includes('localhost'));
+  const timeoutMs = isRemoteUri ? 15000 : 3000;
+
   try {
-    const conn = await mongoose.connect(uri, { serverSelectionTimeoutMS: 3000 });
+    const conn = await mongoose.connect(uri, { serverSelectionTimeoutMS: timeoutMs });
     isMongoDBConnected = true;
     console.log(`✅ MongoDB Connected: ${conn.connection.host} (persistent storage active)`);
   } catch (error) {
