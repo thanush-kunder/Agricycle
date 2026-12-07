@@ -51,10 +51,10 @@ if (typeof window.getAgriCycleAiApiBase !== "function") {
       }
     } catch (_) {}
     const cfg = window.AGRICYCLE_CONFIG || {};
-    if (cfg.USE_SHARED_BACKEND !== false) {
-      const sharedUrl = cfg.SHARED_BACKEND_URL || "https://agricycle-backend-4sp5.onrender.com";
+    if (cfg.USE_SHARED_BACKEND === true) {
+      const sharedUrl = String(cfg.SHARED_BACKEND_URL || "").trim();
       if (sharedUrl && sharedUrl.startsWith("http")) {
-        return String(sharedUrl).trim().replace(/\/+$/, "");
+        return sharedUrl.replace(/\/+$/, "");
       }
     }
     return window.getAgriCycleApiBase();

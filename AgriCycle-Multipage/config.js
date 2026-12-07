@@ -9,19 +9,19 @@
  *
  * 2. AI CHATBOT SERVICE (`window.getAgriCycleAiApiBase()`):
  *    Routes AgriBot (/api/ai/chat, /api/ai/chat/stream, /api/ai/document/analyze)
- *    to the central shared AI backend when USE_SHARED_BACKEND is enabled so all teammates
- *    get live Gemini responses without configuring individual Gemini API keys.
+ *    to the active backend (same-origin on port 5000 / deployed Render host, or
+ *    http://localhost:5000 in Live Server dev). Optionally can route to an external
+ *    SHARED_BACKEND_URL if USE_SHARED_BACKEND is explicitly set to true.
  *    Can be overridden via localStorage.setItem("agricycle_ai_backend_url", "http://localhost:5000")
  *    or localStorage.setItem("agricycle_backend_url", "http://localhost:5000").
  */
 (function() {
   window.AGRICYCLE_CONFIG = {
-    // Shared hosted AI backend URL (Render, Railway, or team host)
-    // Team members automatically use this for AgriBot without configuring local Gemini keys
-    SHARED_BACKEND_URL: "https://agricycle-backend-4sp5.onrender.com",
+    // Optional external shared AI backend URL (leave empty to use same-origin / active backend)
+    SHARED_BACKEND_URL: "",
 
-    // Set to true to automatically route AgriBot AI calls to SHARED_BACKEND_URL
-    USE_SHARED_BACKEND: true,
+    // Disabled by default so deployed instances & local dev use their own server's GEMINI_API_KEY
+    USE_SHARED_BACKEND: false,
 
     // Local development backend URL for core routes & local AI testing
     LOCAL_BACKEND_URL: "http://localhost:5000",
@@ -89,11 +89,11 @@
 
     const cfg = window.AGRICYCLE_CONFIG || {};
 
-    // 3. Shared Team AI Backend from configuration (DEFAULT for AgriBot so teammates need zero keys)
-    if (cfg.USE_SHARED_BACKEND !== false) {
-      const sharedUrl = cfg.SHARED_BACKEND_URL || "https://agricycle-backend-4sp5.onrender.com";
+    // 3. Optional shared AI backend only when explicitly enabled and configured
+    if (cfg.USE_SHARED_BACKEND === true) {
+      const sharedUrl = String(cfg.SHARED_BACKEND_URL || "").trim();
       if (sharedUrl && sharedUrl.startsWith("http")) {
-        return String(sharedUrl).trim().replace(/\/+$/, "");
+        return sharedUrl.replace(/\/+$/, "");
       }
     }
 
