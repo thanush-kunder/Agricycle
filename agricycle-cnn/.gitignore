@@ -1,0 +1,45 @@
+# Python virtual environment
+venv/
+.venv/
+env/
+ENV/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+
+# Large model weight checkpoints (keep directory structure via .gitkeep)
+models/*.h5
+models/*.keras
+models/*.tflite
+models/*.onnx
+!models/.gitkeep
+
+# Checkpoints & logs
+checkpoints/
+logs/
+.ipynb_checkpoints/
+
+# Raw & split dataset images and generated metadata caches (keep folder structure only)
+dataset/raw/*
+!dataset/raw/.gitkeep
+dataset/train/*
+!dataset/train/.gitkeep
+dataset/validation/*
+!dataset/validation/.gitkeep
+dataset/test/*
+!dataset/test/.gitkeep
+dataset/image_metadata.csv
+dataset/.collector_skipped_urls.json
+
+# Generated visual HTML contact sheets & large review dumps
+reports/contact_sheets/
+reports/*.html
+reports/manual_review_queue.md
+
+# OS generated files
+.DS_Store
+Thumbs.db

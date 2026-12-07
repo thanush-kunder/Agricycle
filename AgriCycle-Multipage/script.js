@@ -90,6 +90,15 @@ function getJsonAuthHeaders() {
     : { "Content-Type": "application/json" };
 }
 
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
 // ==========================================================================
 // 1. Initial Mock & Persistent Data
 // ==========================================================================
@@ -2381,7 +2390,11 @@ function initListWasteForm() {
     const flowBar = document.getElementById("aiFlowProgressBar");
     const step3Card = document.getElementById("step3Card");
     const step4Card = document.getElementById("step4Card");
+    const rejectionAlertInit = document.getElementById("aiRejectionAlert");
 
+    if (step3Card) step3Card.classList.add("hidden");
+    if (step4Card) step4Card.classList.add("hidden");
+    if (rejectionAlertInit) rejectionAlertInit.classList.add("hidden");
     if (loadingCard) loadingCard.classList.remove("hidden");
     if (flowBar) flowBar.style.width = "30%";
     loadingCard?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -2401,8 +2414,33 @@ function initListWasteForm() {
 
       if (resp.ok) {
         const body = await resp.json();
-        if (body.success && body.data) {
-          visionResult = body.data;
+        if (body.success && (body.data || body.analysis)) {
+          if (body.data) {
+            visionResult = body.data;
+          } else {
+            const a = body.analysis;
+            visionResult = {
+              verified: a.verified !== false && a.waste_type !== "Non-Agricultural / Invalid Image",
+              wasteType: a.waste_type || "Rice Straw",
+              confidence: a.identification_confidence || 0.9,
+              visualObservations: {
+                colour: a.visual_observations?.colour || "Natural",
+                visibleCondition: a.visual_observations?.visible_condition || "Good",
+                visibleDamage: a.visual_observations?.visible_damage || "Low",
+                visibleContamination: a.visual_observations?.visible_contamination || "Low",
+                visibleDeterioration: a.visual_observations?.visible_deterioration || "Not detected",
+                fungalGrowth: a.visual_observations?.fungal_growth || "Not visibly detected",
+              },
+              visualQuality: {
+                preliminaryGrade: a.visual_quality?.preliminary_grade || "A",
+                description: a.visual_quality?.description || "",
+                confidence: a.visual_quality?.confidence || 0.9,
+              },
+              warnings: a.warnings || [],
+              recommendedNextSteps: a.recommended_next_steps || [],
+              modelUsed: a.analysis_source || "AI Service",
+            };
+          }
         }
       }
     } catch (err) {
@@ -2419,14 +2457,29 @@ function initListWasteForm() {
     setTimeout(() => {
       if (loadingCard) loadingCard.classList.add("hidden");
 
+      const isRejected = visionResult.verified === false || visionResult.wasteType === "Non-Agricultural / Invalid Image";
+      const rejectionAlert = document.getElementById("aiRejectionAlert");
       const select = document.getElementById("aiDetectedCategorySelect");
+
       if (select) {
-        const target = visionResult.wasteType || "Rice Straw";
-        for (let i = 0; i < select.options.length; i++) {
-          if (select.options[i].value.toLowerCase() === target.toLowerCase() || target.toLowerCase().includes(select.options[i].value.toLowerCase())) {
-            select.selectedIndex = i;
-            break;
+        if (!isRejected) {
+          const target = visionResult.wasteType || "Rice Straw";
+          for (let i = 0; i < select.options.length; i++) {
+            if (select.options[i].value.toLowerCase() === target.toLowerCase() || target.toLowerCase().includes(select.options[i].value.toLowerCase())) {
+              select.selectedIndex = i;
+              break;
+            }
           }
+        }
+      }
+
+      if (rejectionAlert) {
+        if (isRejected) {
+          const warnMsg = (visionResult.warnings && visionResult.warnings[0]) || "Non-agricultural or unrelated object detected. Please upload a clear photograph of genuine crop residue.";
+          rejectionAlert.innerHTML = `<strong>⚠️ Non-Agricultural / Invalid Image Rejected:</strong> ${escapeHtml(warnMsg)}`;
+          rejectionAlert.classList.remove("hidden");
+        } else {
+          rejectionAlert.classList.add("hidden");
         }
       }
 
@@ -2460,10 +2513,17 @@ function initListWasteForm() {
       if (obsFungal) obsFungal.textContent = obs.fungalGrowth || "Not visibly detected";
 
       if (step3Card) step3Card.classList.remove("hidden");
-      if (step4Card) step4Card.classList.remove("hidden");
+      if (step4Card) {
+        if (isRejected) step4Card.classList.add("hidden");
+        else step4Card.classList.remove("hidden");
+      }
 
       step3Card?.scrollIntoView({ behavior: "smooth", block: "start" });
-      showToast(`AI Vision Analysis Complete: ${visionResult.wasteType} identified!`, "success");
+      if (isRejected) {
+        showToast("Non-agricultural image detected — please upload genuine crop residue.", "error");
+      } else {
+        showToast(`AI Vision Analysis Complete: ${visionResult.wasteType} identified!`, "success");
+      }
     }, 600);
   };
 
@@ -2768,6 +2828,7 @@ function initListWasteForm() {
     document.getElementById("finalReportBox")?.classList.add("hidden");
     document.getElementById("step3Card")?.classList.add("hidden");
     document.getElementById("step4Card")?.classList.add("hidden");
+    document.getElementById("aiRejectionAlert")?.classList.add("hidden");
     document.getElementById("aiLoadingCard")?.classList.add("hidden");
 
     const qtyInput = document.getElementById("farmerQtyInput");
@@ -2844,6 +2905,7 @@ function evaluateDeterministicQualityReport(data) {
 
   const categoryThresholds = {
     "Rice Straw": { optimalMoist: 14, basePrice: { A: 2.50, B: 1.80, C: 1.10 } },
+    "Rice Husk": { optimalMoist: 12, basePrice: { A: 2.30, B: 1.70, C: 1.00 } },
     "Wheat Straw": { optimalMoist: 13, basePrice: { A: 2.60, B: 1.90, C: 1.20 } },
     "Sugarcane Bagasse": { optimalMoist: 25, basePrice: { A: 2.20, B: 1.60, C: 1.00 } },
     "Coconut Husk": { optimalMoist: 18, basePrice: { A: 3.00, B: 2.10, C: 1.30 } },
@@ -3504,15 +3566,6 @@ function setupAgriBot() {
   clearBtn?.addEventListener("click", window.clearAgriBotHistory);
 
   // 7. Markdown Formatter with Code Syntax Wrappers & Tables
-  function escapeHtml(str) {
-    return String(str || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#039;");
-  }
-
   function formatChatMarkdown(raw) {
     if (!raw) return "";
 
