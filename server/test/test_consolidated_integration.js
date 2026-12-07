@@ -417,12 +417,13 @@ Ensure your frontend points to the team backend URL (e.g. set \`window.AGRICYCLE
       assert.ok(!JSON.stringify(chatRes.data).includes('AIzaSy'), 'Chat endpoint must not expose API key');
     });
 
-    // ── TEST 7: Frontend Shared AI vs Core Backend URL Isolation ──
-    await test('7. Frontend resolvers keep core backend routes local while routing AgriBot AI to shared backend', async () => {
+    // ── TEST 7: Frontend Same-Origin & Local AI Routing Isolation ──
+    await test('7. Frontend resolvers route core and AgriBot AI calls cleanly without hardcoded Render URL', async () => {
       const configPath = path.resolve(__dirname, '../../AgriCycle-Multipage/config.js');
       const configCode = fs.readFileSync(configPath, 'utf8');
+      assert.ok(!configCode.includes('agricycle-backend-4sp5.onrender.com'), 'config.js must not hardcode the legacy Render URL');
 
-      // Mock browser window served from Thanush's local backend on port 5000
+      // Mock browser window served from local backend on port 5000
       const mockWindowPort5000 = {
         location: { port: "5000", hostname: "localhost" },
         localStorage: {
@@ -435,15 +436,21 @@ Ensure your frontend points to the team backend URL (e.g. set \`window.AGRICYCLE
 
       assert.ok(typeof mockWindowPort5000.getAgriCycleApiBase === 'function', 'getAgriCycleApiBase must be defined');
       assert.ok(typeof mockWindowPort5000.getAgriCycleAiApiBase === 'function', 'getAgriCycleAiApiBase must be defined');
+      assert.equal(mockWindowPort5000.AGRICYCLE_CONFIG.USE_SHARED_BACKEND, false, 'USE_SHARED_BACKEND must default to false');
 
-      // Core routes (/api/auth, /api/listings, /api/exchanges) MUST stay on local same-origin backend
+      // Core and AI routes on port 5000 MUST stay same-origin ("")
       assert.equal(
         mockWindowPort5000.getAgriCycleApiBase(),
         '',
         'Core backend resolver on port 5000 must stay same-origin ("")'
       );
+      assert.equal(
+        mockWindowPort5000.getAgriCycleAiApiBase(),
+        '',
+        'AI chatbot resolver on port 5000 must stay same-origin ("")'
+      );
 
-      // When served from Live Server / static server on port 5500, core routes MUST use local backend port 5000
+      // When served from Live Server / static server on port 5500, both MUST use local backend port 5000
       const mockWindowPort5500 = {
         location: { port: "5500", hostname: "localhost" },
         localStorage: { getItem: () => null },
@@ -454,18 +461,20 @@ Ensure your frontend points to the team backend URL (e.g. set \`window.AGRICYCLE
         'http://localhost:5000',
         'Core backend resolver on localhost:5500 must target http://localhost:5000'
       );
-
-      // AI Chatbot routes MUST resolve to shared team backend even on localhost:5000 / 5500
-      assert.equal(
-        mockWindowPort5000.getAgriCycleAiApiBase(),
-        'https://agricycle-backend-4sp5.onrender.com',
-        'AI chatbot resolver must target shared backend'
-      );
       assert.equal(
         mockWindowPort5500.getAgriCycleAiApiBase(),
-        'https://agricycle-backend-4sp5.onrender.com',
-        'AI chatbot resolver on 5500 must target shared backend'
+        'http://localhost:5000',
+        'AI chatbot resolver on localhost:5500 must target http://localhost:5000'
       );
+
+      // When deployed on any production host (e.g. Render), both MUST resolve same-origin ("")
+      const mockWindowProd = {
+        location: { port: "", hostname: "my-agricycle-deploy.onrender.com" },
+        localStorage: { getItem: () => null },
+      };
+      evalFn(mockWindowProd);
+      assert.equal(mockWindowProd.getAgriCycleApiBase(), '', 'Core resolver in production must stay same-origin ("")');
+      assert.equal(mockWindowProd.getAgriCycleAiApiBase(), '', 'AI resolver in production must stay same-origin ("")');
 
       // Explicit localStorage overrides still take precedence
       mockWindowPort5000.localStorage.getItem = (key) => key === 'agricycle_ai_backend_url' ? 'http://localhost:5000' : null;

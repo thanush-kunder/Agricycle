@@ -158,12 +158,10 @@ const MISSING_CONFIG_MESSAGE = `⚠️ **AI Configuration Required**
 
 The AgriCycle backend requires a Google Gemini API key to generate live generative AI responses.
 
-**Option 1: Shared Team Service (Recommended for Teammates):**
-All team members can use the central shared backend without configuring individual keys:
-- The shared backend is live at \`https://agricycle-backend-4sp5.onrender.com\`
-- Ensure your frontend is set to use the shared backend (\`config.js\` has \`USE_SHARED_BACKEND: true\`).
+**Deployment (Render / Hosting):**
+Add \`GEMINI_API_KEY\` in your Render Web Service **Environment Variables** dashboard and redeploy.
 
-**Option 2: Localhost Development (Direct API Key):**
+**Localhost Development (Direct API Key):**
 1. Open \`server/.env\` on your computer (copied from \`server/.env.example\`).
 2. Add your Gemini API key:
 \`\`\`env
