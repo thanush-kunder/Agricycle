@@ -37,10 +37,28 @@ logger = logging.getLogger("agricycle-ai")
 # Load environment variables explicitly from ai-service/.env regardless of cwd
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
+def is_valid_api_key(key: Optional[str]) -> bool:
+    """Validate that an API key is present and not a placeholder value."""
+    if not key:
+        return False
+    cleaned = key.strip()
+    lower = cleaned.lower()
+    if len(cleaned) < 10:
+        return False
+    if lower.startswith("your_") or "placeholder" in lower or "changeme" in lower:
+        return False
+    return True
+
+
 PORT = int(os.getenv("PORT", 8000))
 MODEL_PATH = os.getenv("MODEL_PATH", "models/crop_residue_cnn.h5")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+
+if not is_valid_api_key(GEMINI_API_KEY):
+    logger.warning("GEMINI_API_KEY is missing or placeholder; Gemini Vision/Chat will use local fallback.")
+if not is_valid_api_key(OPENAI_API_KEY):
+    logger.info("OPENAI_API_KEY is not configured; OpenAI fallback is disabled.")
 
 _CNN_CLASSIFIER = None
 _CNN_INIT_ATTEMPTED = False
@@ -167,13 +185,18 @@ class UpdatePriceRequest(BaseModel):
 def health_check():
     """Health check endpoint for service monitoring."""
     cnn = get_cnn_classifier()
+    gemini_ok = is_valid_api_key(GEMINI_API_KEY)
+    openai_ok = is_valid_api_key(OPENAI_API_KEY)
     return {
         "status": "ok",
         "service": "AgriCycle AI Microservice",
         "version": "1.0.0",
         "model_path": MODEL_PATH,
         "cnn_weights_loaded": bool(cnn is not None and cnn.model is not None),
-        "external_llm_configured": bool(GEMINI_API_KEY or OPENAI_API_KEY),
+        "gemini_configured": gemini_ok,
+        "openai_configured": openai_ok,
+        "external_llm_configured": gemini_ok or openai_ok,
+        "mode": "external_llm" if (gemini_ok or openai_ok) else "heuristic_fallback",
     }
 
 

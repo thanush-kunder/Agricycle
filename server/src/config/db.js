@@ -11,16 +11,24 @@ export const isDBConnected = () => isMongoDBConnected && mongoose.connection.rea
  * Connect to MongoDB database
  */
 const connectDB = async () => {
+  const uri = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/agricycle';
+  const isPlaceholder = uri.includes('<username>') || uri.includes('<password>');
+
+  if (isPlaceholder) {
+    isMongoDBConnected = false;
+    console.error('❌ MONGO_URI contains placeholder credentials. Update server/.env with a valid MongoDB connection string.');
+    console.warn('⚠️ Falling back to non-persistent in-memory database. Data WILL NOT persist to MongoDB after server restart.');
+    return;
+  }
+
   try {
-    const conn = await mongoose.connect(
-      process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/agricycle',
-      { serverSelectionTimeoutMS: 2000 }
-    );
+    const conn = await mongoose.connect(uri, { serverSelectionTimeoutMS: 3000 });
     isMongoDBConnected = true;
-    console.log(`✅ MongoDB Connected: ${conn.connection.host}`);
+    console.log(`✅ MongoDB Connected: ${conn.connection.host} (persistent storage active)`);
   } catch (error) {
     isMongoDBConnected = false;
-    console.warn(`⚠️ Local MongoDB offline (${error.message}). Using resilient in-memory database.`);
+    console.error(`❌ MongoDB Unavailable (${error.message}).`);
+    console.warn('⚠️ Falling back to non-persistent in-memory database. Data WILL NOT persist to MongoDB after server restart.');
   }
 };
 

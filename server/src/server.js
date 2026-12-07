@@ -3,7 +3,7 @@ import cors from 'cors';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import connectDB from './config/db.js';
+import connectDB, { isDBConnected } from './config/db.js';
 import authRoutes from './routes/authRoutes.js';
 import listingRoutes from './routes/listingRoutes.js';
 import exchangeRoutes from './routes/exchangeRoutes.js';
@@ -152,9 +152,14 @@ app.use(express.static(clientDistDir));
 
 // Health check endpoint
 app.get('/api/health', (req, res) => {
+  const dbConnected = isDBConnected();
   res.status(200).json({
     status: 'ok',
     service: 'AgriCycle Backend API',
+    database: {
+      connected: dbConnected,
+      mode: dbConnected ? 'mongodb' : 'in-memory (non-persistent)',
+    },
     timestamp: new Date().toISOString(),
   });
 });
