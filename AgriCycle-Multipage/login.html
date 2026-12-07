@@ -241,48 +241,6 @@
       transform: translateY(-2px);
     }
 
-    /* Fast demo login pills for quick grading & testing */
-    .demo-login-box {
-      margin-top: 24px;
-      padding: 14px;
-      background: var(--paper);
-      border: 1px dashed var(--line-strong);
-      border-radius: var(--radius-md);
-      text-align: center;
-    }
-
-    .demo-login-box span {
-      display: block;
-      font-size: 11.5px;
-      font-weight: 700;
-      color: var(--muted);
-      margin-bottom: 8px;
-    }
-
-    .demo-btns {
-      display: flex;
-      gap: 8px;
-      justify-content: center;
-      flex-wrap: wrap;
-    }
-
-    .demo-btn {
-      padding: 6px 12px;
-      font-size: 11px;
-      font-weight: 700;
-      border-radius: var(--radius-pill);
-      border: 1px solid var(--line-strong);
-      background: #fff;
-      color: var(--forest);
-      cursor: pointer;
-      transition: var(--transition);
-    }
-
-    .demo-btn:hover {
-      background: var(--lime-soft);
-      border-color: var(--green);
-    }
-
     .login-footer-links {
       text-align: center;
       margin-top: 22px;
@@ -570,19 +528,6 @@
           </button>
         </form>
 
-        <!-- Quick 1-Click Fast-Fill Options (Local Development Only) -->
-        <div class="demo-login-box" id="demoLoginBox">
-          <span>⚡ Local Dev Auto-Fill (Demo Accounts)</span>
-          <div class="demo-btns">
-            <button type="button" class="demo-btn" onclick="quickFillDemo('farmer')">
-              🌾 Auto-Fill as Farmer
-            </button>
-            <button type="button" class="demo-btn" onclick="quickFillDemo('customer')">
-              🛒 Auto-Fill as Customer
-            </button>
-          </div>
-        </div>
-
         <!-- Create Account Link -->
         <div class="login-footer-links">
           Don't have an account yet? 
@@ -748,35 +693,6 @@
         pwdInput.type = "password";
         toggleBtn.textContent = "👁";
         toggleBtn.title = "Show password";
-      }
-    }
-
-    // Hide demo auto-fill box on deployed non-local origins
-    (function() {
-      var box = document.getElementById("demoLoginBox");
-      var h = window.location.hostname;
-      if (box && h && h !== "localhost" && h !== "127.0.0.1") {
-        box.style.display = "none";
-      }
-    })();
-
-    // Quick fill for local development testing
-    function quickFillDemo(role) {
-      selectRole(role);
-      const nameInput = document.getElementById("userNameInput");
-      const idInput = document.getElementById("userIdentifier");
-      const pwdInput = document.getElementById("userPassword");
-
-      if (role === "farmer") {
-        if (!nameInput.value) nameInput.value = "Farmer User";
-        idInput.value = "farmer@agricycle.in";
-        pwdInput.value = "farmer123";
-        showToast("Auto-filled credentials for Farmer", "info");
-      } else {
-        if (!nameInput.value) nameInput.value = "Customer User";
-        idInput.value = "contact@customer.in";
-        pwdInput.value = "customer123";
-        showToast("Auto-filled credentials for Customer", "info");
       }
     }
 
