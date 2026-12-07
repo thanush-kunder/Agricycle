@@ -197,6 +197,7 @@ def analyze_with_gemini_vision(
     api_key: Optional[str] = None,
     model_name: Optional[str] = None,
     filename: str = "crop.jpg",
+    timeout_sec: int = 25,
 ) -> Dict[str, Any]:
     """
     Calls the Google Gemini Vision API to analyze agricultural waste image.
@@ -296,7 +297,7 @@ def analyze_with_gemini_vision(
             method="POST",
         )
 
-        with urllib.request.urlopen(req, timeout=25) as response:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as response:
             res_body = response.read().decode("utf-8")
             res_json = json.loads(res_body)
 

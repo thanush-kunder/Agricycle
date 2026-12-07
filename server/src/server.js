@@ -93,7 +93,8 @@ app.use(
     exposedHeaders: ['X-Session-Id'],
   })
 );
-app.use(express.json());
+app.use(express.json({ limit: '15mb' }));
+app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 
 // Live request logger for AI inquiries in deployment logs
 app.use((req, res, next) => {

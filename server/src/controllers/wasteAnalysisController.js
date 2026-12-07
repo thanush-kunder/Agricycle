@@ -7,41 +7,133 @@ import { memoryStore, persistMemoryStore } from '../utils/memoryStore.js';
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8000';
 
 /**
- * @desc    Upload & analyze agricultural waste image via Gemini Vision / CV engine
+ * Resolves uploaded image bytes (multipart file, base64 data URI, or local/HTTP path)
+ * so both Node and the Python AI microservice analyze the actual image content.
+ */
+async function resolveImagePayload(req) {
+  let imagePath = null;
+  let imageUrl = null;
+  let filename = 'crop_residue.jpg';
+  let imageBuffer = null;
+  let mimeType = 'image/jpeg';
+
+  if (req.file) {
+    imagePath = req.file.path;
+    filename = req.file.filename || 'crop_residue.jpg';
+    imageUrl = `/uploads/${filename}`;
+    mimeType = req.file.mimetype || 'image/jpeg';
+    try {
+      imageBuffer = fs.readFileSync(req.file.path);
+    } catch (_) {}
+    return { imagePath, imageUrl, filename, imageBuffer, mimeType };
+  }
+
+  const rawBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
+  if (rawBase64) {
+    const match = rawBase64.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s);
+    const b64Payload = match ? match[2] : rawBase64;
+    mimeType = match ? match[1].toLowerCase() : 'image/jpeg';
+    const ext = mimeType.includes('png') ? '.png' : mimeType.includes('webp') ? '.webp' : '.jpg';
+    filename = `upload-${Date.now()}${ext}`;
+    imageBuffer = Buffer.from(b64Payload, 'base64');
+    if (imageBuffer.length > 0) {
+      imagePath = rawBase64.slice(0, 64);
+      imageUrl = '/uploads/' + filename;
+      return { imagePath, imageUrl, filename, imageBuffer, mimeType };
+    }
+  }
+
+  if (req.body?.imagePath || req.body?.imageUrl) {
+    imagePath = String(req.body.imagePath || req.body.imageUrl).trim();
+    imageUrl = String(req.body.imageUrl || req.body.imagePath).trim();
+    filename = path.basename(imagePath.split('?')[0]) || 'crop_residue.jpg';
+
+    if (imagePath.startsWith('http://') || imagePath.startsWith('https://')) {
+      try {
+        const remoteResp = await fetch(imagePath, { signal: AbortSignal.timeout(8000) });
+        if (remoteResp.ok) {
+          const arrBuf = await remoteResp.arrayBuffer();
+          imageBuffer = Buffer.from(arrBuf);
+          mimeType = remoteResp.headers.get('content-type') || 'image/jpeg';
+        }
+      } catch (_) {}
+    } else if (fs.existsSync(imagePath)) {
+      try {
+        imageBuffer = fs.readFileSync(imagePath);
+      } catch (_) {}
+    }
+    return { imagePath, imageUrl, filename, imageBuffer, mimeType };
+  }
+
+  return { imagePath: null, imageUrl: null, filename, imageBuffer: null, mimeType };
+}
+
+function formatFrontendVisionData(aiAnalysis) {
+  const obs = aiAnalysis.visual_observations || {};
+  const qual = aiAnalysis.visual_quality || {};
+  return {
+    verified: aiAnalysis.verified !== undefined
+      ? Boolean(aiAnalysis.verified)
+      : aiAnalysis.waste_type !== 'Non-Agricultural / Invalid Image',
+    wasteType: aiAnalysis.waste_type || 'Rice Straw',
+    confidence: Number(aiAnalysis.identification_confidence ?? 0.90),
+    visualObservations: {
+      colour: obs.colour || 'Natural',
+      visibleCondition: obs.visible_condition || 'Good',
+      visibleDamage: obs.visible_damage || 'Low',
+      visibleContamination: obs.visible_contamination || 'Low',
+      visibleDeterioration: obs.visible_deterioration || 'Not detected',
+      fungalGrowth: obs.fungal_growth || 'Not visibly detected',
+    },
+    visualQuality: {
+      preliminaryGrade: qual.preliminary_grade || 'A',
+      description: qual.description || 'Visual assessment completed.',
+      confidence: Number(qual.confidence ?? 0.90),
+    },
+    warnings: Array.isArray(aiAnalysis.warnings) ? aiAnalysis.warnings : [],
+    recommendedNextSteps: Array.isArray(aiAnalysis.recommended_next_steps) ? aiAnalysis.recommended_next_steps : [],
+    topCandidates: Array.isArray(aiAnalysis.top_candidates) ? aiAnalysis.top_candidates : [],
+    modelUsed: aiAnalysis.analysis_source || 'AI Service',
+  };
+}
+
+/**
+ * @desc    Upload & analyze agricultural waste image via CNN/SigLIP / Gemini Vision engine
  * @route   POST /api/waste-analysis/analyze-image
  * @access  Public / Authenticated
  */
 export const analyzeWasteImage = async (req, res) => {
   try {
-    let imagePath = null;
-    let imageUrl = null;
-    let filename = 'crop_residue.jpg';
+    const { imagePath, imageUrl, filename, imageBuffer, mimeType } = await resolveImagePayload(req);
 
-    if (req.file) {
-      imagePath = req.file.path;
-      filename = req.file.filename;
-      imageUrl = `/uploads/${filename}`;
-    } else if (req.body.imagePath || req.body.imageUrl) {
-      imagePath = req.body.imagePath || req.body.imageUrl;
-      imageUrl = req.body.imageUrl || req.body.imagePath;
-      filename = path.basename(imagePath);
-    }
-
-    if (!imagePath) {
+    if (!imagePath && (!imageBuffer || imageBuffer.length === 0)) {
       return res.status(400).json({
         success: false,
-        message: 'Please upload an image file or provide an imageUrl / imagePath.',
+        message: 'Please upload an image file or provide an imageUrl / imagePath / imageBase64.',
       });
     }
 
     let aiAnalysis = null;
 
     try {
-      // Call Python AI microservice (Gemini Vision + CV)
-      const aiResponse = await fetch(`${AI_SERVICE_URL}/api/ai/analyze-waste?image_path=${encodeURIComponent(imagePath)}`, {
-        method: 'POST',
-        signal: AbortSignal.timeout(8000),
-      });
+      let aiResponse;
+      if (imageBuffer && imageBuffer.length > 0) {
+        const form = new FormData();
+        form.append('file', new Blob([imageBuffer], { type: mimeType || 'image/jpeg' }), filename);
+        aiResponse = await fetch(`${AI_SERVICE_URL}/api/ai/analyze-waste`, {
+          method: 'POST',
+          body: form,
+          signal: AbortSignal.timeout(25000),
+        });
+      } else {
+        aiResponse = await fetch(
+          `${AI_SERVICE_URL}/api/ai/analyze-waste?image_path=${encodeURIComponent(imagePath)}`,
+          {
+            method: 'POST',
+            signal: AbortSignal.timeout(20000),
+          }
+        );
+      }
 
       if (aiResponse.ok) {
         aiAnalysis = await aiResponse.json();
@@ -54,6 +146,7 @@ export const analyzeWasteImage = async (req, res) => {
     if (!aiAnalysis) {
       aiAnalysis = {
         success: true,
+        verified: true,
         waste_type: 'Rice Straw',
         identification_confidence: 0.92,
         visual_observations: {
@@ -69,7 +162,7 @@ export const analyzeWasteImage = async (req, res) => {
           description: 'Material has clean golden hue and no noticeable rot.',
           confidence: 0.90,
         },
-        warnings: ['Visual observation only. Actual moisture must be provided or verified.'],
+        warnings: ['AI microservice offline: evaluated with built-in fallback engine. Verify category manually.'],
         recommended_next_steps: ['Confirm detected category', 'Provide physical moisture percentage if known', 'Specify storage conditions'],
         analysis_source: 'Built-in_Fallback_Engine',
       };
@@ -78,8 +171,9 @@ export const analyzeWasteImage = async (req, res) => {
     return res.status(200).json({
       success: true,
       imageUrl: imageUrl || `/uploads/${filename}`,
-      imagePath: imagePath,
+      imagePath: imagePath || `/uploads/${filename}`,
       analysis: aiAnalysis,
+      data: formatFrontendVisionData(aiAnalysis),
     });
   } catch (error) {
     console.error('Error in analyzeWasteImage:', error);

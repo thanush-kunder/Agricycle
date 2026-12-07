@@ -21,10 +21,12 @@ from dotenv import load_dotenv
 # Modular AgriCycle Engines
 from gemini_vision import (
     analyze_with_gemini_vision,
+    analyze_with_heuristic_cv,
     INVALID_IMAGE_CATEGORY,
     SUPPORTED_CATEGORIES,
     normalize_category,
 )
+from clip_classifier import get_clip_classifier
 from quality_engine import calculate_quality_assessment, RULES_VERSION, CATEGORY_QUALITY_CRITERIA
 from recommendation_engine import get_recommendations_for_waste
 from pricing_engine import estimate_waste_valuation, get_all_reference_prices, update_reference_price
@@ -185,6 +187,7 @@ class UpdatePriceRequest(BaseModel):
 def health_check():
     """Health check endpoint for service monitoring."""
     cnn = get_cnn_classifier()
+    clip_clf = get_clip_classifier()
     gemini_ok = is_valid_api_key(GEMINI_API_KEY)
     openai_ok = is_valid_api_key(OPENAI_API_KEY)
     return {
@@ -193,6 +196,8 @@ def health_check():
         "version": "1.0.0",
         "model_path": MODEL_PATH,
         "cnn_weights_loaded": bool(cnn is not None and cnn.model is not None),
+        "clip_classifier_loaded": bool(clip_clf is not None and clip_clf.model is not None),
+        "clip_model": clip_clf.model_name if clip_clf is not None else None,
         "gemini_configured": gemini_ok,
         "openai_configured": openai_ok,
         "external_llm_configured": gemini_ok or openai_ok,
@@ -425,6 +430,102 @@ def process_image_bytes(contents: bytes, filename: str = "image.jpg") -> Verific
                 "cnn_outcome": cnn_outcome,
                 "cnn_reason": cnn_res.get("reason"),
                 "top_candidates": cnn_res.get("top_candidates", []),
+                "texture_score": analysis["texture_roughness"],
+                "brightness_index": analysis["brightness"],
+                "storage_recommendation": _storage_recommendation(analysis["moisture_percentage"]),
+            },
+        )
+
+    # Tier 2: Zero-Shot SigLIP Classifier (all 10 AgriCycle classes + out-of-domain rejection offline)
+    clip_clf = get_clip_classifier()
+    if clip_clf is not None and clip_clf.model is not None:
+        clip_res = clip_clf.predict(contents, filename=filename)
+        clip_outcome = clip_res.get("outcome", "UNCERTAIN")
+
+        if clip_outcome == "REJECTED":
+            return VerificationResponse(
+                success=True,
+                verified=False,
+                crop_detected=INVALID_IMAGE_CATEGORY,
+                quality_grade="Grade C (Low)",
+                moisture_percentage=analysis["moisture_percentage"],
+                confidence_score=float(clip_res.get("confidence_score", 0.0)),
+                verified_by="AgriCycle_SigLIP_ZeroShot",
+                details={
+                    "filename": filename,
+                    "dimensions": f"{width}x{height}",
+                    "engine": "SigLIP_ZeroShot_Classifier",
+                    "clip_model": clip_res.get("model_name"),
+                    "clip_outcome": clip_outcome,
+                    "clip_reason": clip_res.get("reason"),
+                    "top_candidates": clip_res.get("top_candidates", []),
+                    "texture_score": analysis["texture_roughness"],
+                    "brightness_index": analysis["brightness"],
+                    "storage_recommendation": "Image rejected: upload a clear photograph of genuine agricultural crop residue.",
+                },
+            )
+
+        if clip_outcome == "UNCERTAIN":
+            gem_res = analyze_with_gemini_vision(
+                image_bytes=contents,
+                api_key=os.getenv("GEMINI_API_KEY"),
+                model_name=os.getenv("GEMINI_MODEL", "gemini-1.5-flash"),
+                filename=filename,
+            )
+            if str(gem_res.get("analysis_source", "")).startswith("Gemini_Vision_"):
+                return _build_gemini_verification_response(
+                    gem_res=gem_res,
+                    analysis=analysis,
+                    filename=filename,
+                    width=width,
+                    height=height,
+                    verified_by="AgriCycle_SigLIP+GeminiVision",
+                    engine="SigLIP_Uncertain_Gemini_Fallback",
+                    extra_details={
+                        "clip_outcome": clip_outcome,
+                        "clip_reason": clip_res.get("reason"),
+                        "top_candidates": clip_res.get("top_candidates", []),
+                    },
+                )
+
+            return VerificationResponse(
+                success=True,
+                verified=False,
+                crop_detected=clip_res.get("display_name") or analysis["crop_detected"],
+                quality_grade=analysis["quality_grade"],
+                moisture_percentage=analysis["moisture_percentage"],
+                confidence_score=float(clip_res.get("confidence_score", analysis["confidence_score"])),
+                verified_by="AgriCycle_SigLIP_ZeroShot",
+                details={
+                    "filename": filename,
+                    "dimensions": f"{width}x{height}",
+                    "engine": "SigLIP_Uncertain_Offline",
+                    "clip_model": clip_res.get("model_name"),
+                    "clip_outcome": clip_outcome,
+                    "clip_reason": clip_res.get("reason"),
+                    "top_candidates": clip_res.get("top_candidates", []),
+                    "texture_score": analysis["texture_roughness"],
+                    "brightness_index": analysis["brightness"],
+                    "storage_recommendation": _storage_recommendation(analysis["moisture_percentage"]),
+                },
+            )
+
+        return VerificationResponse(
+            success=True,
+            verified=bool(clip_res.get("verified", False)),
+            crop_detected=clip_res.get("display_name") or analysis["crop_detected"],
+            quality_grade=analysis["quality_grade"],
+            moisture_percentage=analysis["moisture_percentage"],
+            confidence_score=float(clip_res.get("confidence_score", analysis["confidence_score"])),
+            verified_by="AgriCycle_SigLIP_ZeroShot",
+            details={
+                "filename": filename,
+                "dimensions": f"{width}x{height}",
+                "engine": "SigLIP_ZeroShot_Classifier",
+                "clip_model": clip_res.get("model_name"),
+                "clip_outcome": clip_outcome,
+                "clip_reason": clip_res.get("reason"),
+                "top_candidates": clip_res.get("top_candidates", []),
                 "texture_score": analysis["texture_roughness"],
                 "brightness_index": analysis["brightness"],
                 "storage_recommendation": _storage_recommendation(analysis["moisture_percentage"]),
@@ -758,17 +859,113 @@ async def analyze_waste_image(
     if not contents or len(contents) == 0:
         raise HTTPException(status_code=400, detail="Uploaded image is empty.")
 
-    analysis = analyze_with_gemini_vision(
+    # Validate decodable image before running vision models
+    try:
+        pil_img = Image.open(io.BytesIO(contents))
+        pil_img.verify()
+        pil_img = Image.open(io.BytesIO(contents)).convert("RGB")
+    except Exception:
+        raise HTTPException(status_code=400, detail="Uploaded file is not a valid image.")
+
+    heuristics = analyze_with_heuristic_cv(contents, filename)
+    cnn = get_cnn_classifier()
+    clip_clf = get_clip_classifier()
+
+    local_pred: Optional[Dict[str, Any]] = None
+    local_engine_name = None
+
+    if cnn is not None and getattr(cnn, "model", None) is not None:
+        cnn_res = cnn.predict(contents, filename=filename)
+        if cnn_res.get("outcome") in ("ACCEPTED", "REJECTED"):
+            local_pred = cnn_res
+            local_engine_name = "MobileNetV2_CNN"
+
+    if local_pred is None and clip_clf is not None and clip_clf.model is not None:
+        local_pred = clip_clf.predict(contents, filename=filename)
+        local_engine_name = f"SigLIP_ZeroShot ({local_pred.get('model_name', 'ViT-B-16-SigLIP')})"
+
+    # If local deep-learning classifier explicitly rejected non-agricultural content, reject cleanly offline
+    if local_pred is not None and local_pred.get("outcome") == "REJECTED":
+        return {
+            "success": True,
+            "filename": filename,
+            "verified": False,
+            "waste_type": INVALID_IMAGE_CATEGORY,
+            "identification_confidence": float(local_pred.get("confidence_score", 0.0)),
+            "visual_observations": {
+                "colour": heuristics["visual_observations"]["colour"],
+                "visible_condition": "Poor",
+                "visible_damage": "High",
+                "visible_contamination": "Non-agricultural material / unrelated object",
+                "visible_deterioration": "Not applicable",
+                "fungal_growth": "Not applicable",
+            },
+            "visual_quality": {
+                "preliminary_grade": "C",
+                "description": local_pred.get("reason") or "Image rejected: not genuine agricultural crop residue.",
+                "confidence": float(local_pred.get("confidence_score", 0.0)),
+            },
+            "warnings": [
+                local_pred.get("reason")
+                or "Non-agricultural or unrelated object detected. Please upload a clear photo of crop residue."
+            ],
+            "recommended_next_steps": [
+                "Upload a clear photograph of genuine agricultural crop residue (e.g., straw, husk, bagasse, shells, or stalks)."
+            ],
+            "top_candidates": local_pred.get("top_candidates", []),
+            "analysis_source": local_engine_name,
+        }
+
+    # Optionally enrich visual observations using Gemini Vision when configured (bounded timeout when SigLIP already succeeded)
+    gemini_analysis = analyze_with_gemini_vision(
         image_bytes=contents,
         api_key=os.getenv("GEMINI_API_KEY"),
         model_name=os.getenv("GEMINI_MODEL", "gemini-1.5-flash"),
         filename=filename,
+        timeout_sec=5 if (local_pred is not None and local_pred.get("outcome") == "ACCEPTED") else 20,
     )
+    gemini_live = str(gemini_analysis.get("analysis_source", "")).startswith("Gemini_Vision_")
 
+    if gemini_live and gemini_analysis.get("waste_type") == INVALID_IMAGE_CATEGORY:
+        return {
+            "success": True,
+            "filename": filename,
+            "verified": False,
+            **gemini_analysis,
+            "top_candidates": local_pred.get("top_candidates", []) if local_pred else [],
+        }
+
+    if local_pred is not None and local_pred.get("outcome") == "ACCEPTED":
+        detected_type = local_pred.get("platform_waste_type") or gemini_analysis.get("waste_type") or heuristics["waste_type"]
+        # Use Gemini's detailed observations when live, otherwise local CV surface observations
+        base_obs = gemini_analysis if gemini_live else heuristics
+        source_label = (
+            f"{local_engine_name} + {gemini_analysis['analysis_source']}"
+            if gemini_live
+            else local_engine_name
+        )
+        return {
+            "success": True,
+            "filename": filename,
+            "verified": True,
+            "waste_type": detected_type,
+            "identification_confidence": float(local_pred.get("confidence_score", 0.85)),
+            "visual_observations": base_obs.get("visual_observations", heuristics["visual_observations"]),
+            "visual_quality": base_obs.get("visual_quality", heuristics["visual_quality"]),
+            "warnings": list(base_obs.get("warnings", [])) if gemini_live else [],
+            "recommended_next_steps": base_obs.get("recommended_next_steps", heuristics["recommended_next_steps"]),
+            "top_candidates": local_pred.get("top_candidates", []),
+            "analysis_source": source_label,
+        }
+
+    # Fallback: Gemini Vision primary or Heuristic CV
+    is_valid = gemini_analysis.get("waste_type") != INVALID_IMAGE_CATEGORY
     return {
         "success": True,
         "filename": filename,
-        **analysis,
+        "verified": is_valid,
+        **gemini_analysis,
+        "top_candidates": local_pred.get("top_candidates", []) if local_pred else [],
     }
 
 
