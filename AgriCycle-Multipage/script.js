@@ -5378,23 +5378,9 @@ function initGlobalEnhancements() {
   document.documentElement.removeAttribute("data-simple");
   localStorage.removeItem("agricycle_simple_mode");
 
-  // Inject Notifications Bell & Language Selector into topbar-actions
+  // Inject Notifications Bell into topbar-actions
   const actionsBar = document.querySelector(".topbar .topbar-actions");
   const optionsWrapper = document.getElementById("optionsWrapper");
-  if (actionsBar && !document.getElementById("globalLangSelect")) {
-    const langSelect = document.createElement("select");
-    langSelect.id = "globalLangSelect";
-    langSelect.setAttribute("aria-label", "Select Language");
-    langSelect.style.cssText = "padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font-size:12px;font-weight:700;cursor:pointer";
-    langSelect.innerHTML = `
-      <option value="en">🌐 English</option>
-      <option value="kn">🌐 ಕನ್ನಡ</option>
-      <option value="hi">🌐 हिंदी</option>
-    `;
-    langSelect.value = localStorage.getItem("agricycle_lang") || "en";
-    if (optionsWrapper) actionsBar.insertBefore(langSelect, optionsWrapper);
-    else actionsBar.appendChild(langSelect);
-  }
   if (actionsBar && optionsWrapper && !document.getElementById("notifWrapper")) {
     const pendingReqs = (requests || []).filter(r => r.status === "pending");
     const msgReqs = (requests || []).filter(r => Array.isArray(r.messages) && r.messages.length > 0);
@@ -5483,7 +5469,7 @@ function initGlobalEnhancements() {
     optionsMenu.insertBefore(contactBtn, divider);
   }
 
-  // Wire #globalLangSelect (on both interior pages and login/index)
+  // Wire #globalLangSelect on login/index (interior pages use the Options menu)
   const globalLangSelect = document.getElementById("globalLangSelect");
   if (globalLangSelect) {
     globalLangSelect.value = localStorage.getItem("agricycle_lang") || "en";
