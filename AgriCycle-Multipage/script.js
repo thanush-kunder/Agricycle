@@ -4992,6 +4992,18 @@ function initGlobalEnhancements() {
       applyUiLanguage(nextLang);
     };
     optionsMenu.insertBefore(langBtn, divider);
+
+    const contactBtn = document.createElement("button");
+    contactBtn.type = "button";
+    contactBtn.id = "optContactInfoBtn";
+    contactBtn.className = "options-link";
+    contactBtn.innerHTML = `<span class="opt-icon">✉️</span> <span>Contact Info</span>`;
+    contactBtn.onclick = () => {
+      optionsMenu.classList.remove("open");
+      document.getElementById("optionsToggle")?.setAttribute("aria-expanded", "false");
+      window.openContactInfoModal?.();
+    };
+    optionsMenu.insertBefore(contactBtn, divider);
   }
 
   function applyUiLanguage(lang) {
@@ -5077,6 +5089,66 @@ function initGlobalEnhancements() {
       window.refreshRoleBadgeDisplay?.();
       closeProfileModal();
       showToast("Profile updated successfully!", "success");
+    });
+  }
+
+  if (!document.getElementById("contactInfoModal")) {
+    const adminEmail = "agricycle.project26@gmail.com";
+    const contactModalHtml = `
+      <div class="modal-overlay" id="contactInfoModal" role="dialog" aria-modal="true" aria-labelledby="contactInfoModalTitle">
+        <div class="modal-card" style="max-width: 440px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+            <h3 id="contactInfoModalTitle" style="margin:0;">✉️ Contact Info</h3>
+            <button type="button" class="modal-close" id="closeContactInfoModalBtn" aria-label="Close contact info">&times;</button>
+          </div>
+          <p class="small" style="color:var(--muted); margin:0 0 14px;">Need help or support? Contact the AgriCycle Admin via Gmail:</p>
+          <div style="background:var(--paper); border:1px solid var(--line); border-radius:var(--radius-sm); padding:14px 16px; margin-bottom:18px;">
+            <div class="small" style="color:var(--muted); margin-bottom:4px;">Admin Gmail</div>
+            <a href="mailto:${adminEmail}" style="font-weight:700; font-size:1rem; color:var(--green); word-break:break-all; text-decoration:none;">${adminEmail}</a>
+          </div>
+          <div style="display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary" id="copyAdminEmailBtn">📋 Copy Email</button>
+            <a href="mailto:${adminEmail}" class="btn btn-primary" style="text-decoration:none;">✉️ Send Email</a>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.insertAdjacentHTML("beforeend", contactModalHtml);
+
+    const contactModal = document.getElementById("contactInfoModal");
+    const closeContactModal = () => contactModal?.classList.remove("active");
+    window.openContactInfoModal = () => contactModal?.classList.add("active");
+    window.closeContactInfoModal = closeContactModal;
+
+    document.getElementById("closeContactInfoModalBtn")?.addEventListener("click", closeContactModal);
+    contactModal?.addEventListener("click", (e) => {
+      if (e.target === contactModal) closeContactModal();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && contactModal?.classList.contains("active")) {
+        closeContactModal();
+      }
+    });
+
+    document.getElementById("copyAdminEmailBtn")?.addEventListener("click", async () => {
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(adminEmail);
+        } else {
+          const tmp = document.createElement("textarea");
+          tmp.value = adminEmail;
+          tmp.setAttribute("readonly", "");
+          tmp.style.position = "absolute";
+          tmp.style.left = "-9999px";
+          document.body.appendChild(tmp);
+          tmp.select();
+          document.execCommand("copy");
+          tmp.remove();
+        }
+        showToast("Admin email copied to clipboard!", "success");
+      } catch (_err) {
+        showToast(`Admin Gmail: ${adminEmail}`, "info");
+      }
     });
   }
 }
