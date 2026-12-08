@@ -1,10 +1,19 @@
 import path from 'path';
 import fs from 'fs';
+import { fileURLToPath } from 'url';
 import { WasteAnalysis, ReferencePrice, Listing, User } from '../models/index.js';
 import { isDBConnected } from '../config/db.js';
 import { memoryStore, persistMemoryStore } from '../utils/memoryStore.js';
 
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8000';
+const UPLOADS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../uploads');
+
+function inferMimeFromName(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  return 'image/jpeg';
+}
 
 /**
  * Resolves uploaded image bytes (multipart file, base64 data URI, or local/HTTP path)
@@ -47,14 +56,21 @@ async function resolveImagePayload(req) {
     imagePath = String(req.body.imagePath || req.body.imageUrl).trim();
     imageUrl = String(req.body.imageUrl || req.body.imagePath).trim();
     filename = path.basename(imagePath.split('?')[0]) || 'crop_residue.jpg';
+    mimeType = inferMimeFromName(filename);
 
-    if (imagePath.startsWith('http://') || imagePath.startsWith('https://')) {
+    const localUploadCandidate = path.join(UPLOADS_DIR, filename);
+    if (imagePath.startsWith('/uploads/') && fs.existsSync(localUploadCandidate)) {
+      try {
+        imageBuffer = fs.readFileSync(localUploadCandidate);
+        imagePath = localUploadCandidate;
+      } catch (_) {}
+    } else if (imagePath.startsWith('http://') || imagePath.startsWith('https://')) {
       try {
         const remoteResp = await fetch(imagePath, { signal: AbortSignal.timeout(8000) });
         if (remoteResp.ok) {
           const arrBuf = await remoteResp.arrayBuffer();
           imageBuffer = Buffer.from(arrBuf);
-          mimeType = remoteResp.headers.get('content-type') || 'image/jpeg';
+          mimeType = remoteResp.headers.get('content-type') || mimeType;
         }
       } catch (_) {}
     } else if (fs.existsSync(imagePath)) {

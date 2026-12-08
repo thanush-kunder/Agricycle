@@ -823,6 +823,47 @@ async def stream_chat_with_advisor(req: ChatRequest):
 # Quality Assessment & Intelligent Valuation Endpoints
 # ==============================================================================
 
+def _build_rejected_analysis_response(
+    filename: str,
+    heuristics: Dict[str, Any],
+    local_pred: Dict[str, Any],
+    local_engine_name: Optional[str],
+    contamination_label: str = "Non-agricultural material / unrelated object",
+) -> Dict[str, Any]:
+    """Builds a standardized rejected response when an image fails agricultural residue verification."""
+    reason = (
+        local_pred.get("reason")
+        or "Non-agricultural or unrelated object detected. Please upload a clear photo of crop residue."
+    )
+    confidence = float(local_pred.get("confidence_score", 0.0))
+    return {
+        "success": True,
+        "filename": filename,
+        "verified": False,
+        "waste_type": INVALID_IMAGE_CATEGORY,
+        "identification_confidence": confidence,
+        "visual_observations": {
+            "colour": heuristics["visual_observations"]["colour"],
+            "visible_condition": "Poor",
+            "visible_damage": "High",
+            "visible_contamination": contamination_label,
+            "visible_deterioration": "Not applicable",
+            "fungal_growth": "Not applicable",
+        },
+        "visual_quality": {
+            "preliminary_grade": "C",
+            "description": reason,
+            "confidence": confidence,
+        },
+        "warnings": [reason],
+        "recommended_next_steps": [
+            "Upload a clear photograph of genuine agricultural crop residue (e.g., straw, husk, bagasse, shells, or stalks)."
+        ],
+        "top_candidates": local_pred.get("top_candidates", []),
+        "analysis_source": local_engine_name,
+    }
+
+
 @app.post("/api/ai/analyze-waste", tags=["Quality & Valuation"])
 async def analyze_waste_image(
     file: Optional[UploadFile] = File(None),
@@ -886,35 +927,7 @@ async def analyze_waste_image(
 
     # If local deep-learning classifier explicitly rejected non-agricultural content, reject cleanly offline
     if local_pred is not None and local_pred.get("outcome") == "REJECTED":
-        return {
-            "success": True,
-            "filename": filename,
-            "verified": False,
-            "waste_type": INVALID_IMAGE_CATEGORY,
-            "identification_confidence": float(local_pred.get("confidence_score", 0.0)),
-            "visual_observations": {
-                "colour": heuristics["visual_observations"]["colour"],
-                "visible_condition": "Poor",
-                "visible_damage": "High",
-                "visible_contamination": "Non-agricultural material / unrelated object",
-                "visible_deterioration": "Not applicable",
-                "fungal_growth": "Not applicable",
-            },
-            "visual_quality": {
-                "preliminary_grade": "C",
-                "description": local_pred.get("reason") or "Image rejected: not genuine agricultural crop residue.",
-                "confidence": float(local_pred.get("confidence_score", 0.0)),
-            },
-            "warnings": [
-                local_pred.get("reason")
-                or "Non-agricultural or unrelated object detected. Please upload a clear photo of crop residue."
-            ],
-            "recommended_next_steps": [
-                "Upload a clear photograph of genuine agricultural crop residue (e.g., straw, husk, bagasse, shells, or stalks)."
-            ],
-            "top_candidates": local_pred.get("top_candidates", []),
-            "analysis_source": local_engine_name,
-        }
+        return _build_rejected_analysis_response(filename, heuristics, local_pred, local_engine_name)
 
     # Optionally enrich visual observations using Gemini Vision when configured (bounded timeout when SigLIP already succeeded)
     gemini_analysis = analyze_with_gemini_vision(
@@ -957,6 +970,16 @@ async def analyze_waste_image(
             "top_candidates": local_pred.get("top_candidates", []),
             "analysis_source": source_label,
         }
+
+    # If SigLIP/CNN was uncertain and Gemini Vision is offline/unavailable, do NOT accept via heuristic fallback
+    if local_pred is not None and not gemini_live and local_pred.get("outcome") != "ACCEPTED":
+        return _build_rejected_analysis_response(
+            filename,
+            heuristics,
+            local_pred,
+            local_engine_name,
+            contamination_label="Unverified / non-agricultural image",
+        )
 
     # Fallback: Gemini Vision primary or Heuristic CV
     is_valid = gemini_analysis.get("waste_type") != INVALID_IMAGE_CATEGORY

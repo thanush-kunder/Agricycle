@@ -193,6 +193,9 @@
             </div>
           </div>
 
+          <!-- Standalone Rejection Alert (shown alone when non-agricultural image is detected) -->
+          <div id="aiRejectionAlert" class="hidden" style="background:#fef2f2;border:1px solid #fca5a5;color:#991b1b;padding:14px 18px;border-radius:12px;margin-bottom:24px;font-size:13.5px;line-height:1.5"></div>
+
           <!-- STEP 3: Visual Observations & Category Confirmation -->
           <div class="assessment-step-card hidden" id="step3Card">
             <div class="step-header">
@@ -226,8 +229,6 @@
                 <span id="aiModelSourceBadge">Source: Gemini Vision API</span>
               </div>
             </div>
-
-            <div id="aiRejectionAlert" class="hidden" style="background:#fef2f2;border:1px solid #fca5a5;color:#991b1b;padding:12px 14px;border-radius:10px;margin-bottom:14px;font-size:13px;line-height:1.45"></div>
 
             <!-- Observations Grid -->
             <div class="obs-grid">
