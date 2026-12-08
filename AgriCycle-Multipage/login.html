@@ -809,7 +809,7 @@
 
         showToast(`Authentication successful! Welcome, ${loggedUser.name}.`, "success");
         setTimeout(() => {
-          window.location.href = isAdmin ? "admin.html" : (isFarmer ? "dashboard.html" : "home.html");
+          window.location.href = isAdmin ? "admin.html" : "home.html";
         }, 600);
 
       } catch (err) {

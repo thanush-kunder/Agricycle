@@ -104,7 +104,7 @@ class TestAIService(unittest.TestCase):
         img.save(buf, format="JPEG")
         raw_bytes = buf.getvalue()
 
-        # 1. Live Gemini Vision valid crop identification
+        # 1. Live Gemini Vision valid crop identification (with CLIP disabled to isolate Gemini path)
         gem_valid = {
             "waste_type": "Rice Straw",
             "identification_confidence": 0.91,
@@ -113,61 +113,62 @@ class TestAIService(unittest.TestCase):
             "warnings": [],
             "analysis_source": "Gemini_Vision_gemini-3-flash-preview",
         }
-        with patch.object(ai_main, "analyze_with_gemini_vision", return_value=gem_valid):
-            upload_file = UploadFile(
-                file=io.BytesIO(raw_bytes),
-                filename="test_straw.jpg",
-                headers={"content-type": "image/jpeg"},
-            )
-            res = verify_crop_image(upload_file)
-            self.assertTrue(res.success)
-            self.assertTrue(res.verified)
-            self.assertEqual(res.verified_by, "AgriCycle_GeminiVision")
-            self.assertEqual(res.crop_detected, "Rice Straw")
-            self.assertEqual(res.details.get("engine"), "Gemini_Vision_Primary")
+        with patch.object(ai_main, "get_clip_classifier", return_value=None):
+            with patch.object(ai_main, "analyze_with_gemini_vision", return_value=gem_valid):
+                upload_file = UploadFile(
+                    file=io.BytesIO(raw_bytes),
+                    filename="test_straw.jpg",
+                    headers={"content-type": "image/jpeg"},
+                )
+                res = verify_crop_image(upload_file)
+                self.assertTrue(res.success)
+                self.assertTrue(res.verified)
+                self.assertEqual(res.verified_by, "AgriCycle_GeminiVision")
+                self.assertEqual(res.crop_detected, "Rice Straw")
+                self.assertEqual(res.details.get("engine"), "Gemini_Vision_Primary")
 
-        # 2. Live Gemini Vision rejecting non-agricultural random image
-        gem_invalid = {
-            "waste_type": "Plastic bottle on desk (unrelated)",
-            "identification_confidence": 0.94,
-            "visual_observations": {"colour": "clear/blue"},
-            "visual_quality": {"preliminary_grade": "C"},
-            "warnings": ["Non-agricultural object detected"],
-            "analysis_source": "Gemini_Vision_gemini-3-flash-preview",
-        }
-        with patch.object(ai_main, "analyze_with_gemini_vision", return_value=gem_invalid):
-            # Explicitly test non-agricultural phrase normalization
-            gem_invalid["waste_type"] = "Non-Agricultural / Invalid Image"
-            upload_file2 = UploadFile(
-                file=io.BytesIO(raw_bytes),
-                filename="random_bottle.jpg",
-                headers={"content-type": "image/jpeg"},
-            )
-            res_inv = verify_crop_image(upload_file2)
-            self.assertTrue(res_inv.success)
-            self.assertFalse(res_inv.verified)
-            self.assertEqual(res_inv.verified_by, "AgriCycle_GeminiVision")
-            self.assertEqual(res_inv.crop_detected, "Non-Agricultural / Invalid Image")
+            # 2. Live Gemini Vision rejecting non-agricultural random image
+            gem_invalid = {
+                "waste_type": "Plastic bottle on desk (unrelated)",
+                "identification_confidence": 0.94,
+                "visual_observations": {"colour": "clear/blue"},
+                "visual_quality": {"preliminary_grade": "C"},
+                "warnings": ["Non-agricultural object detected"],
+                "analysis_source": "Gemini_Vision_gemini-3-flash-preview",
+            }
+            with patch.object(ai_main, "analyze_with_gemini_vision", return_value=gem_invalid):
+                # Explicitly test non-agricultural phrase normalization
+                gem_invalid["waste_type"] = "Non-Agricultural / Invalid Image"
+                upload_file2 = UploadFile(
+                    file=io.BytesIO(raw_bytes),
+                    filename="random_bottle.jpg",
+                    headers={"content-type": "image/jpeg"},
+                )
+                res_inv = verify_crop_image(upload_file2)
+                self.assertTrue(res_inv.success)
+                self.assertFalse(res_inv.verified)
+                self.assertEqual(res_inv.verified_by, "AgriCycle_GeminiVision")
+                self.assertEqual(res_inv.crop_detected, "Non-Agricultural / Invalid Image")
 
-        # 3. Offline heuristic fallback when Gemini Vision is unreachable
-        gem_offline = {
-            "waste_type": "Rice Straw",
-            "identification_confidence": 0.78,
-            "visual_quality": {"preliminary_grade": "B"},
-            "warnings": ["Cloud service offline"],
-            "analysis_source": "Local_Computer_Vision_Heuristic",
-        }
-        with patch.object(ai_main, "analyze_with_gemini_vision", return_value=gem_offline):
-            upload_file3 = UploadFile(
-                file=io.BytesIO(raw_bytes),
-                filename="offline_straw.jpg",
-                headers={"content-type": "image/jpeg"},
-            )
-            res_off = verify_crop_image(upload_file3)
-            self.assertTrue(res_off.success)
-            self.assertTrue(res_off.verified)
-            self.assertEqual(res_off.verified_by, "AI_CNN")
-            self.assertEqual(res_off.details.get("engine"), "Heuristic_Fallback_Gemini_Offline")
+            # 3. Offline heuristic fallback when Gemini Vision is unreachable
+            gem_offline = {
+                "waste_type": "Rice Straw",
+                "identification_confidence": 0.78,
+                "visual_quality": {"preliminary_grade": "B"},
+                "warnings": ["Cloud service offline"],
+                "analysis_source": "Local_Computer_Vision_Heuristic",
+            }
+            with patch.object(ai_main, "analyze_with_gemini_vision", return_value=gem_offline):
+                upload_file3 = UploadFile(
+                    file=io.BytesIO(raw_bytes),
+                    filename="offline_straw.jpg",
+                    headers={"content-type": "image/jpeg"},
+                )
+                res_off = verify_crop_image(upload_file3)
+                self.assertTrue(res_off.success)
+                self.assertTrue(res_off.verified)
+                self.assertEqual(res_off.verified_by, "AI_CNN")
+                self.assertEqual(res_off.details.get("engine"), "Heuristic_Fallback_Gemini_Offline")
 
     def test_verify_image_endpoint_unsupported_format(self):
         """Verify FastAPI endpoint rejects unsupported content-type"""
@@ -208,14 +209,75 @@ class TestAIService(unittest.TestCase):
             "analysis_source": "Local_Computer_Vision_Heuristic",
         }
         try:
-            with patch.object(ai_main, "analyze_with_gemini_vision", return_value=gem_offline):
-                req = VerifyPathRequest(image_path=temp_path)
-                res = verify_image_by_path(req)
-                self.assertTrue(res.success)
-                self.assertEqual(res.crop_detected, "Paddy Straw")
+            with patch.object(ai_main, "get_clip_classifier", return_value=None):
+                with patch.object(ai_main, "analyze_with_gemini_vision", return_value=gem_offline):
+                    req = VerifyPathRequest(image_path=temp_path)
+                    res = verify_image_by_path(req)
+                    self.assertTrue(res.success)
+                    self.assertEqual(res.crop_detected, "Paddy Straw")
         finally:
             if os.path.exists(temp_path):
                 os.remove(temp_path)
+
+    def test_verify_image_endpoint_zero_shot_siglip(self):
+        """Verify /api/ai/verify-image uses Zero-Shot SigLIP when active and rejects non-ag uploads."""
+        import main as ai_main
+        from unittest.mock import MagicMock
+
+        img = Image.new("RGB", (120, 120), color=(210, 180, 60))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG")
+        raw_bytes = buf.getvalue()
+
+        mock_clip = MagicMock()
+        mock_clip.model = object()
+        mock_clip.predict.return_value = {
+            "outcome": "ACCEPTED",
+            "verified": True,
+            "detected_class": "sugarcane_bagasse",
+            "display_name": "Sugarcane Bagasse",
+            "platform_waste_type": "Sugarcane Bagasse",
+            "confidence_score": 0.89,
+            "reason": "Zero-shot SigLIP matched Sugarcane Bagasse (89.00%).",
+            "top_candidates": [{"category": "sugarcane_bagasse", "confidence": 0.89}],
+            "model_name": "ViT-B-16-SigLIP (webli)",
+        }
+
+        with patch.object(ai_main, "get_clip_classifier", return_value=mock_clip):
+            upload_file = UploadFile(
+                file=io.BytesIO(raw_bytes),
+                filename="bagasse.jpg",
+                headers={"content-type": "image/jpeg"},
+            )
+            res = verify_crop_image(upload_file)
+            self.assertTrue(res.success)
+            self.assertTrue(res.verified)
+            self.assertEqual(res.verified_by, "AgriCycle_SigLIP_ZeroShot")
+            self.assertEqual(res.crop_detected, "Sugarcane Bagasse")
+
+        mock_clip.predict.return_value = {
+            "outcome": "REJECTED",
+            "verified": False,
+            "detected_class": "non_agricultural_waste",
+            "display_name": "Non-Agricultural / Invalid Image",
+            "platform_waste_type": "Non-Agricultural / Invalid Image",
+            "confidence_score": 0.96,
+            "reason": "Zero-shot SigLIP identified non-agricultural content.",
+            "top_candidates": [{"category": "non_agricultural_waste", "confidence": 0.96}],
+            "model_name": "ViT-B-16-SigLIP (webli)",
+        }
+
+        with patch.object(ai_main, "get_clip_classifier", return_value=mock_clip):
+            upload_file2 = UploadFile(
+                file=io.BytesIO(raw_bytes),
+                filename="bottle.jpg",
+                headers={"content-type": "image/jpeg"},
+            )
+            res2 = verify_crop_image(upload_file2)
+            self.assertTrue(res2.success)
+            self.assertFalse(res2.verified)
+            self.assertEqual(res2.crop_detected, "Non-Agricultural / Invalid Image")
+            self.assertEqual(res2.quality_grade, "Grade C (Low)")
 
     # --------------------------------------------------------------------------
     # Quality Assessment & Valuation System Tests

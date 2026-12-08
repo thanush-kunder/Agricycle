@@ -90,6 +90,116 @@ function getJsonAuthHeaders() {
     : { "Content-Type": "application/json" };
 }
 
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
+// ==========================================================================
+// 0.5 Role-Based Access Popup Guard (Preserves All UI Elements)
+// ==========================================================================
+const ROLE_ACCESS_META = {
+  generator: {
+    icon: "🌾",
+    requiredLabel: "Farmers",
+    title: "Only Farmers Can Access This",
+    currentOpposite: "Customer",
+    hint: "As a Customer, you can browse crop residue, view proximity recommendations, and submit exchange requests."
+  },
+  utilizer: {
+    icon: "🛒",
+    requiredLabel: "Customers",
+    title: "Only Customers Can Access This",
+    currentOpposite: "Farmer",
+    hint: "As a Farmer, you can list crop residue, run AI quality assessments, and manage incoming exchange requests."
+  }
+};
+
+function closeRoleRestrictionPopup() {
+  document.getElementById("roleAccessPopupModal")?.classList.remove("active");
+}
+window.closeRoleRestrictionPopup = closeRoleRestrictionPopup;
+
+function showRoleRestrictionPopup(requiredRole, actionLabel) {
+  const meta = ROLE_ACCESS_META[requiredRole] || ROLE_ACCESS_META.utilizer;
+  let modal = document.getElementById("roleAccessPopupModal");
+
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.className = "modal-overlay";
+    modal.id = "roleAccessPopupModal";
+    modal.innerHTML = `
+      <div class="modal-card" style="max-width:440px;text-align:center;padding:28px 24px">
+        <button type="button" class="modal-close" aria-label="Close popup">&times;</button>
+        <div id="rolePopupIcon" style="width:56px;height:56px;margin:0 auto 12px;border-radius:50%;background:var(--lime-soft, #eef7f0);display:grid;place-items:center;font-size:28px;border:1px solid var(--line)"></div>
+        <h3 id="rolePopupTitle" style="margin-bottom:8px;color:var(--forest)"></h3>
+        <p id="rolePopupMessage" style="font-size:14px;line-height:1.5;margin-bottom:10px"></p>
+        <p id="rolePopupHint" class="muted" style="font-size:12.5px;line-height:1.45;margin-bottom:20px"></p>
+        <button type="button" class="btn btn-green" id="rolePopupOkBtn" style="width:100%">OK, Got It</button>
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) closeRoleRestrictionPopup();
+    });
+    modal.querySelector(".modal-close")?.addEventListener("click", closeRoleRestrictionPopup);
+    modal.querySelector("#rolePopupOkBtn")?.addEventListener("click", closeRoleRestrictionPopup);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && modal.classList.contains("active")) {
+        closeRoleRestrictionPopup();
+      }
+    });
+  }
+
+  const featureText = actionLabel ? ` <b>${escapeHtml(actionLabel)}</b>` : " this feature";
+  document.getElementById("rolePopupIcon").textContent = meta.icon;
+  document.getElementById("rolePopupTitle").textContent = meta.title;
+  document.getElementById("rolePopupMessage").innerHTML =
+    `Only <b>${meta.requiredLabel}</b> can access${featureText}. You are currently signed in as a <b>${meta.currentOpposite}</b>.`;
+  document.getElementById("rolePopupHint").textContent = meta.hint;
+
+  modal.classList.add("active");
+}
+window.showRoleRestrictionPopup = showRoleRestrictionPopup;
+
+function ensureRoleAccess(requiredRole, actionLabel) {
+  const activeRole = currentUser?.role || "generator";
+  if (activeRole === "admin" || activeRole === requiredRole) {
+    return true;
+  }
+  showRoleRestrictionPopup(requiredRole, actionLabel);
+  return false;
+}
+window.ensureRoleAccess = ensureRoleAccess;
+
+// Intercept navigation/CTA clicks based on role without removing any visible UI links
+document.addEventListener("click", (e) => {
+  const link = e.target?.closest?.("a[href]");
+  if (!link) return;
+  const href = (link.getAttribute("href") || "").trim().toLowerCase();
+
+  if (href.includes("list-waste.html")) {
+    if (!ensureRoleAccess("generator", "List Waste & AI Quality Assessment")) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    return;
+  }
+
+  // On Overview (home.html), featured card "Request ↗" buttons are Customer-only
+  if (href.includes("browse.html") && link.closest(".card-bottom")) {
+    if (!ensureRoleAccess("utilizer", "Requesting Biomass Material")) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
+});
+
 // ==========================================================================
 // 1. Initial Mock & Persistent Data
 // ==========================================================================
@@ -1205,6 +1315,7 @@ function setupRequestModal() {
   const form = document.getElementById("requestForm");
 
   window.openRequestModal = function(listingId) {
+    if (!ensureRoleAccess("utilizer", "Submitting Biomass Requests")) return;
     const item = listings.find(x =>
       x.id === listingId ||
       x._id === listingId ||
@@ -1260,6 +1371,7 @@ function setupRequestModal() {
 
   form?.addEventListener("submit", async e => {
     e.preventDefault();
+    if (!ensureRoleAccess("utilizer", "Submitting Biomass Requests")) return;
     if (!activeListingForModal) return;
 
     const requestedQty = Number(document.getElementById("reqQuantity").value);
@@ -1367,11 +1479,22 @@ function initDashboard() {
   const roleTabs = document.querySelectorAll(".role-tab");
   let currentDashboardRole = currentUser.role === "generator" ? "farmer" : "utilizer";
 
+  // Keep active tab pill synced with the signed-in user's role on load
+  roleTabs.forEach(t => {
+    t.classList.toggle("active", t.dataset.role === currentDashboardRole);
+  });
+
   roleTabs.forEach(tab => {
     tab.addEventListener("click", () => {
+      const targetRole = tab.dataset.role;
+      const requiredBackendRole = targetRole === "farmer" ? "generator" : "utilizer";
+      const label = targetRole === "farmer" ? "Farmer Perspective" : "Utilizer (Customer) Perspective";
+      if (!ensureRoleAccess(requiredBackendRole, label)) {
+        return;
+      }
       roleTabs.forEach(t => t.classList.remove("active"));
       tab.classList.add("active");
-      currentDashboardRole = tab.dataset.role;
+      currentDashboardRole = targetRole;
       renderDashboard();
     });
   });
@@ -1623,6 +1746,7 @@ function initDashboard() {
   };
 
   window.deleteListing = async function(id) {
+    if (!ensureRoleAccess("generator", "Listing Management")) return;
     if (!confirm("Are you sure you want to delete this listing?")) return;
     const token = window.getValidAgriCycleToken();
     if (token) {
@@ -1727,6 +1851,7 @@ function initDashboard() {
   };
 
   window.quickPublishAnalysis = function(id) {
+    if (!ensureRoleAccess("generator", "Publishing Waste Listings")) return;
     const a = analyses.find(x => (x.id === id || x._id === id));
     if (!a) return;
 
@@ -1891,6 +2016,9 @@ function initRequestsPage() {
   };
 
   window.updateRequestStatus = async function(reqId, newStatus) {
+    if (["accepted", "rejected", "in_transit"].includes(newStatus)) {
+      if (!ensureRoleAccess("generator", "Accepting, Rejecting, or Dispatching Requests")) return;
+    }
     const req = requests.find(x => x.id === reqId || x._id === reqId);
     if (!req) return;
 
@@ -2159,6 +2287,11 @@ function initListWasteForm() {
   const form = document.getElementById("listingForm");
   if (!form) return;
 
+  // If a Customer navigates directly to list-waste.html, show the Farmer-only popup
+  if (currentUser?.role === "utilizer") {
+    ensureRoleAccess("generator", "List Waste & AI Quality Assessment");
+  }
+
   const testAiBtn = document.getElementById("testAiVerificationBtn");
   const aiProgressBar = document.getElementById("aiProgressBar");
   const aiResultPanel = document.getElementById("aiResultPanel");
@@ -2182,11 +2315,13 @@ function initListWasteForm() {
   // Photo Handling: Device, Camera, and URL
   // ==========================================
   window.triggerDeviceUpload = function() {
+    if (!ensureRoleAccess("generator", "Uploading Crop Residue Photos")) return;
     const fileInput = document.getElementById("deviceFileInput");
     if (fileInput) fileInput.click();
   };
 
   window.triggerCameraCapture = function() {
+    if (!ensureRoleAccess("generator", "Capturing Crop Residue Photos")) return;
     const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
 
     // On mobile devices, native capture input opens the camera directly
@@ -2255,6 +2390,7 @@ function initListWasteForm() {
   };
 
   window.toggleUrlInput = function() {
+    if (!ensureRoleAccess("generator", "Adding Crop Residue Photos")) return;
     const container = document.getElementById("urlInputContainer");
     if (container) {
       container.classList.toggle("hidden");
@@ -2491,6 +2627,7 @@ function initListWasteForm() {
 
   // Real Backend AI Image Assessment (no random/dummy moisture)
   testAiBtn?.addEventListener("click", async () => {
+    if (typeof ensureRoleAccess === "function" && !ensureRoleAccess("generator", "AI Quality Verification")) return;
     const wasteType = document.getElementById("wasteType")?.value;
     const photo = (activePhotoData || document.getElementById("finalPhotoData")?.value || document.getElementById("imageUrl")?.value || "").trim();
 
@@ -2559,6 +2696,7 @@ function initListWasteForm() {
 
   form.addEventListener("submit", async e => {
     e.preventDefault();
+    if (!ensureRoleAccess("generator", "Publishing Waste Listings")) return;
 
     const name = document.getElementById("wasteType").value;
     const type = document.getElementById("listingType").value;
@@ -2749,6 +2887,7 @@ function initListWasteForm() {
 
   // 4. Run AI Vision Analysis
   window.runAiVisionAnalysis = async function() {
+    if (!ensureRoleAccess("generator", "AI Waste Vision Analysis")) return;
     const photo = window.activePhotoData || document.getElementById("imageUrlInput")?.value || "";
     const previewImg = document.getElementById("previewImageEl");
     const photoToUse = photo || (previewImg && previewImg.src && !previewImg.src.endsWith("#") ? previewImg.src : "https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=700&q=80");
@@ -2757,7 +2896,11 @@ function initListWasteForm() {
     const flowBar = document.getElementById("aiFlowProgressBar");
     const step3Card = document.getElementById("step3Card");
     const step4Card = document.getElementById("step4Card");
+    const rejectionAlertInit = document.getElementById("aiRejectionAlert");
 
+    if (step3Card) step3Card.classList.add("hidden");
+    if (step4Card) step4Card.classList.add("hidden");
+    if (rejectionAlertInit) rejectionAlertInit.classList.add("hidden");
     if (loadingCard) loadingCard.classList.remove("hidden");
     if (flowBar) flowBar.style.width = "30%";
     loadingCard?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -2777,30 +2920,33 @@ function initListWasteForm() {
 
       if (resp.ok) {
         const body = await resp.json();
-        if (body.success && body.data) {
-          visionResult = body.data;
-        } else if (body.success && body.analysis) {
-          const a = body.analysis;
-          const vo = a.visual_observations || {};
-          const vq = a.visual_quality || {};
-          visionResult = {
-            wasteType: a.waste_type || "Rice Straw",
-            confidence: a.identification_confidence ?? vq.confidence ?? 0.9,
-            modelUsed: a.analysis_source || "Backend AI",
-            visualObservations: {
-              colour: vo.colour || "Golden yellow",
-              visibleCondition: vo.visible_condition || "Good",
-              visibleDamage: vo.visible_damage || "Low",
-              visibleContamination: vo.visible_contamination || "Low",
-              visibleDeterioration: vo.visible_deterioration || "Not detected",
-              fungalGrowth: vo.fungal_growth || "Not visibly detected",
-            },
-            visualQuality: {
-              preliminaryGrade: vq.preliminary_grade || "A",
-              description: vq.description || "",
-              confidence: vq.confidence ?? 0.9,
-            },
-          };
+        if (body.success && (body.data || body.analysis)) {
+          if (body.data) {
+            visionResult = body.data;
+          } else {
+            const a = body.analysis;
+            visionResult = {
+              verified: a.verified !== false && a.waste_type !== "Non-Agricultural / Invalid Image",
+              wasteType: a.waste_type || "Rice Straw",
+              confidence: a.identification_confidence || 0.9,
+              visualObservations: {
+                colour: a.visual_observations?.colour || "Natural",
+                visibleCondition: a.visual_observations?.visible_condition || "Good",
+                visibleDamage: a.visual_observations?.visible_damage || "Low",
+                visibleContamination: a.visual_observations?.visible_contamination || "Low",
+                visibleDeterioration: a.visual_observations?.visible_deterioration || "Not detected",
+                fungalGrowth: a.visual_observations?.fungal_growth || "Not visibly detected",
+              },
+              visualQuality: {
+                preliminaryGrade: a.visual_quality?.preliminary_grade || "A",
+                description: a.visual_quality?.description || "",
+                confidence: a.visual_quality?.confidence || 0.9,
+              },
+              warnings: a.warnings || [],
+              recommendedNextSteps: a.recommended_next_steps || [],
+              modelUsed: a.analysis_source || "AI Service",
+            };
+          }
         }
       }
     } catch (err) {
@@ -2817,14 +2963,29 @@ function initListWasteForm() {
     setTimeout(() => {
       if (loadingCard) loadingCard.classList.add("hidden");
 
+      const isRejected = visionResult.verified === false || visionResult.wasteType === "Non-Agricultural / Invalid Image";
+      const rejectionAlert = document.getElementById("aiRejectionAlert");
       const select = document.getElementById("aiDetectedCategorySelect");
+
       if (select) {
-        const target = visionResult.wasteType || "Rice Straw";
-        for (let i = 0; i < select.options.length; i++) {
-          if (select.options[i].value.toLowerCase() === target.toLowerCase() || target.toLowerCase().includes(select.options[i].value.toLowerCase())) {
-            select.selectedIndex = i;
-            break;
+        if (!isRejected) {
+          const target = visionResult.wasteType || "Rice Straw";
+          for (let i = 0; i < select.options.length; i++) {
+            if (select.options[i].value.toLowerCase() === target.toLowerCase() || target.toLowerCase().includes(select.options[i].value.toLowerCase())) {
+              select.selectedIndex = i;
+              break;
+            }
           }
+        }
+      }
+
+      if (rejectionAlert) {
+        if (isRejected) {
+          const warnMsg = (visionResult.warnings && visionResult.warnings[0]) || "Non-agricultural or unrelated object detected. Please upload a clear photograph of genuine crop residue.";
+          rejectionAlert.innerHTML = `<strong>⚠️ Non-Agricultural / Invalid Image Rejected:</strong> ${escapeHtml(warnMsg)}`;
+          rejectionAlert.classList.remove("hidden");
+        } else {
+          rejectionAlert.classList.add("hidden");
         }
       }
 
@@ -2858,10 +3019,17 @@ function initListWasteForm() {
       if (obsFungal) obsFungal.textContent = obs.fungalGrowth || "Not visibly detected";
 
       if (step3Card) step3Card.classList.remove("hidden");
-      if (step4Card) step4Card.classList.remove("hidden");
+      if (step4Card) {
+        if (isRejected) step4Card.classList.add("hidden");
+        else step4Card.classList.remove("hidden");
+      }
 
       step3Card?.scrollIntoView({ behavior: "smooth", block: "start" });
-      showToast(`AI Vision Analysis Complete: ${visionResult.wasteType} identified!`, "success");
+      if (isRejected) {
+        showToast("Non-agricultural image detected — please upload genuine crop residue.", "error");
+      } else {
+        showToast(`AI Vision Analysis Complete: ${visionResult.wasteType} identified!`, "success");
+      }
     }, 600);
   };
 
@@ -2925,6 +3093,7 @@ function initListWasteForm() {
 
   // 5. Submit Final Quality Assessment
   window.submitFinalQualityAssessment = async function() {
+    if (!ensureRoleAccess("generator", "AI Quality Assessment & Valuation")) return;
     const category = document.getElementById("aiDetectedCategorySelect")?.value || "Rice Straw";
     const qty = Number(document.getElementById("farmerQtyInput")?.value || 0);
     const isUnknown = document.getElementById("moistureUnknownCheckbox")?.checked || false;
@@ -3163,6 +3332,7 @@ function initListWasteForm() {
 
   // 7. Publish Report as Listing
   window.publishReportAsListing = async function() {
+    if (!ensureRoleAccess("generator", "Publishing Waste Listings")) return;
     const report = window.currentAnalysisResult;
     if (!report) {
       showToast("Please calculate a quality assessment first.", "error");
@@ -3256,6 +3426,7 @@ function initListWasteForm() {
 
   // 8. Save Report Only
   window.saveReportOnly = function() {
+    if (!ensureRoleAccess("generator", "Saving Farmer Quality Reports")) return;
     const report = window.currentAnalysisResult;
     if (!report) {
       showToast("Please calculate a quality assessment first.", "error");
@@ -3285,6 +3456,7 @@ function initListWasteForm() {
     document.getElementById("finalReportBox")?.classList.add("hidden");
     document.getElementById("step3Card")?.classList.add("hidden");
     document.getElementById("step4Card")?.classList.add("hidden");
+    document.getElementById("aiRejectionAlert")?.classList.add("hidden");
     document.getElementById("aiLoadingCard")?.classList.add("hidden");
 
     const qtyInput = document.getElementById("farmerQtyInput");
@@ -3361,6 +3533,7 @@ function evaluateDeterministicQualityReport(data) {
 
   const categoryThresholds = {
     "Rice Straw": { optimalMoist: 14, basePrice: { A: 2.50, B: 1.80, C: 1.10 } },
+    "Rice Husk": { optimalMoist: 12, basePrice: { A: 2.30, B: 1.70, C: 1.00 } },
     "Wheat Straw": { optimalMoist: 13, basePrice: { A: 2.60, B: 1.90, C: 1.20 } },
     "Sugarcane Bagasse": { optimalMoist: 25, basePrice: { A: 2.20, B: 1.60, C: 1.00 } },
     "Coconut Husk": { optimalMoist: 18, basePrice: { A: 3.00, B: 2.10, C: 1.30 } },
@@ -4021,15 +4194,6 @@ function setupAgriBot() {
   clearBtn?.addEventListener("click", window.clearAgriBotHistory);
 
   // 7. Markdown Formatter with Code Syntax Wrappers & Tables
-  function escapeHtml(str) {
-    return String(str || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#039;");
-  }
-
   function formatChatMarkdown(raw) {
     if (!raw) return "";
 
@@ -5208,13 +5372,11 @@ function initAdminPage() {
 }
 
 // ==========================================================================
-// 13. Global Notifications, Profile Modal, Local AI & Simple Mode Controls
+// 13. Global Notifications, Profile Modal & Options Controls
 // ==========================================================================
 function initGlobalEnhancements() {
-  // Apply saved Simple Mode
-  if (localStorage.getItem("agricycle_simple_mode") === "true") {
-    document.documentElement.setAttribute("data-simple", "true");
-  }
+  document.documentElement.removeAttribute("data-simple");
+  localStorage.removeItem("agricycle_simple_mode");
 
   // Inject Notifications Bell & Language Selector into topbar-actions
   const actionsBar = document.querySelector(".topbar .topbar-actions");
@@ -5264,7 +5426,7 @@ function initGlobalEnhancements() {
     });
   }
 
-  // Inject Profile Modal + Extra Options Menu Items (Admin link, Edit Profile, Local AI toggle, Simple Mode, Language)
+  // Inject Profile Modal + Extra Options Menu Items (Admin link, Edit Profile, Language, Contact Info)
   const optionsMenu = document.getElementById("optionsMenu");
   if (optionsMenu && !document.getElementById("optEditProfileBtn")) {
     const divider = document.createElement("div");
@@ -5290,38 +5452,6 @@ function initGlobalEnhancements() {
     };
     optionsMenu.insertBefore(profileBtn, divider);
 
-    const isLocalAi = localStorage.getItem("agricycle_ai_backend_url") === "http://localhost:5000";
-    const localAiBtn = document.createElement("button");
-    localAiBtn.type = "button";
-    localAiBtn.className = "options-link";
-    localAiBtn.innerHTML = `<span class="opt-icon">🤖</span> <span>${isLocalAi ? "AgriBot: Local (5000)" : "AgriBot: Shared Cloud"}</span>`;
-    localAiBtn.onclick = () => {
-      if (localStorage.getItem("agricycle_ai_backend_url") === "http://localhost:5000") {
-        localStorage.removeItem("agricycle_ai_backend_url");
-        localAiBtn.querySelector("span:last-child").textContent = "AgriBot: Shared Cloud";
-        showToast("AgriBot switched to Shared Cloud backend.", "info");
-      } else {
-        localStorage.setItem("agricycle_ai_backend_url", "http://localhost:5000");
-        localAiBtn.querySelector("span:last-child").textContent = "AgriBot: Local (5000)";
-        showToast("AgriBot switched to Local Backend (http://localhost:5000).", "success");
-      }
-    };
-    optionsMenu.insertBefore(localAiBtn, divider);
-
-    const simpleBtn = document.createElement("button");
-    simpleBtn.type = "button";
-    simpleBtn.className = "options-link";
-    const isSimple = localStorage.getItem("agricycle_simple_mode") === "true";
-    simpleBtn.innerHTML = `<span class="opt-icon">✨</span> <span>${isSimple ? "Simple Mode: ON" : "Simple Mode: OFF"}</span>`;
-    simpleBtn.onclick = () => {
-      const next = localStorage.getItem("agricycle_simple_mode") !== "true";
-      localStorage.setItem("agricycle_simple_mode", String(next));
-      document.documentElement.setAttribute("data-simple", String(next));
-      simpleBtn.querySelector("span:last-child").textContent = next ? "Simple Mode: ON" : "Simple Mode: OFF";
-      showToast(`Farmer Simple Mode ${next ? "enabled" : "disabled"}.`, "info");
-    };
-    optionsMenu.insertBefore(simpleBtn, divider);
-
     const langs = ["en", "kn", "hi"];
     const langLabels = { en: "🌐 Lang: English", kn: "🌐 ಭಾಷೆ: ಕನ್ನಡ", hi: "🌐 भाषा: हिंदी" };
     const langBtn = document.createElement("button");
@@ -5339,6 +5469,18 @@ function initGlobalEnhancements() {
       applyUiLanguage(nextLang);
     };
     optionsMenu.insertBefore(langBtn, divider);
+
+    const contactBtn = document.createElement("button");
+    contactBtn.type = "button";
+    contactBtn.id = "optContactInfoBtn";
+    contactBtn.className = "options-link";
+    contactBtn.innerHTML = `<span class="opt-icon">✉️</span> <span>Contact Info</span>`;
+    contactBtn.onclick = () => {
+      optionsMenu.classList.remove("open");
+      document.getElementById("optionsToggle")?.setAttribute("aria-expanded", "false");
+      window.openContactInfoModal?.();
+    };
+    optionsMenu.insertBefore(contactBtn, divider);
   }
 
   // Wire #globalLangSelect (on both interior pages and login/index)
@@ -5539,6 +5681,66 @@ function initGlobalEnhancements() {
       window.refreshRoleBadgeDisplay?.();
       closeProfileModal();
       showToast("Profile updated successfully!", "success");
+    });
+  }
+
+  if (!document.getElementById("contactInfoModal")) {
+    const adminEmail = "agricycle.project26@gmail.com";
+    const contactModalHtml = `
+      <div class="modal-overlay" id="contactInfoModal" role="dialog" aria-modal="true" aria-labelledby="contactInfoModalTitle">
+        <div class="modal-card" style="max-width: 440px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+            <h3 id="contactInfoModalTitle" style="margin:0;">✉️ Contact Info</h3>
+            <button type="button" class="modal-close" id="closeContactInfoModalBtn" aria-label="Close contact info">&times;</button>
+          </div>
+          <p class="small" style="color:var(--muted); margin:0 0 14px;">Need help or support? Contact the AgriCycle Admin via Gmail:</p>
+          <div style="background:var(--paper); border:1px solid var(--line); border-radius:var(--radius-sm); padding:14px 16px; margin-bottom:18px;">
+            <div class="small" style="color:var(--muted); margin-bottom:4px;">Admin Gmail</div>
+            <a href="mailto:${adminEmail}" style="font-weight:700; font-size:1rem; color:var(--green); word-break:break-all; text-decoration:none;">${adminEmail}</a>
+          </div>
+          <div style="display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary" id="copyAdminEmailBtn">📋 Copy Email</button>
+            <a href="mailto:${adminEmail}" class="btn btn-primary" style="text-decoration:none;">✉️ Send Email</a>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.insertAdjacentHTML("beforeend", contactModalHtml);
+
+    const contactModal = document.getElementById("contactInfoModal");
+    const closeContactModal = () => contactModal?.classList.remove("active");
+    window.openContactInfoModal = () => contactModal?.classList.add("active");
+    window.closeContactInfoModal = closeContactModal;
+
+    document.getElementById("closeContactInfoModalBtn")?.addEventListener("click", closeContactModal);
+    contactModal?.addEventListener("click", (e) => {
+      if (e.target === contactModal) closeContactModal();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && contactModal?.classList.contains("active")) {
+        closeContactModal();
+      }
+    });
+
+    document.getElementById("copyAdminEmailBtn")?.addEventListener("click", async () => {
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(adminEmail);
+        } else {
+          const tmp = document.createElement("textarea");
+          tmp.value = adminEmail;
+          tmp.setAttribute("readonly", "");
+          tmp.style.position = "absolute";
+          tmp.style.left = "-9999px";
+          document.body.appendChild(tmp);
+          tmp.select();
+          document.execCommand("copy");
+          tmp.remove();
+        }
+        showToast("Admin email copied to clipboard!", "success");
+      } catch (_err) {
+        showToast(`Admin Gmail: ${adminEmail}`, "info");
+      }
     });
   }
 }

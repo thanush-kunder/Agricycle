@@ -4,3 +4,10 @@ numpy>=1.24.0
 pillow>=10.0.0
 python-dotenv>=1.0.0
 python-multipart>=0.0.9
+# Zero-Shot CLIP / SigLIP Vision Classifier (CPU PyTorch + OpenCLIP)
+torch>=2.6.0
+torchvision>=0.21.0
+open-clip-torch>=3.0.0
+transformers>=4.45.0
+sentencepiece>=0.2.0
+protobuf>=4.25.0
