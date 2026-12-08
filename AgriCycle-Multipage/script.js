@@ -100,6 +100,107 @@ function escapeHtml(str) {
 }
 
 // ==========================================================================
+// 0.5 Role-Based Access Popup Guard (Preserves All UI Elements)
+// ==========================================================================
+const ROLE_ACCESS_META = {
+  generator: {
+    icon: "🌾",
+    requiredLabel: "Farmers",
+    title: "Only Farmers Can Access This",
+    currentOpposite: "Customer",
+    hint: "As a Customer, you can browse crop residue, view proximity recommendations, and submit exchange requests."
+  },
+  utilizer: {
+    icon: "🛒",
+    requiredLabel: "Customers",
+    title: "Only Customers Can Access This",
+    currentOpposite: "Farmer",
+    hint: "As a Farmer, you can list crop residue, run AI quality assessments, and manage incoming exchange requests."
+  }
+};
+
+function closeRoleRestrictionPopup() {
+  document.getElementById("roleAccessPopupModal")?.classList.remove("active");
+}
+window.closeRoleRestrictionPopup = closeRoleRestrictionPopup;
+
+function showRoleRestrictionPopup(requiredRole, actionLabel) {
+  const meta = ROLE_ACCESS_META[requiredRole] || ROLE_ACCESS_META.utilizer;
+  let modal = document.getElementById("roleAccessPopupModal");
+
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.className = "modal-overlay";
+    modal.id = "roleAccessPopupModal";
+    modal.innerHTML = `
+      <div class="modal-card" style="max-width:440px;text-align:center;padding:28px 24px">
+        <button type="button" class="modal-close" aria-label="Close popup">&times;</button>
+        <div id="rolePopupIcon" style="width:56px;height:56px;margin:0 auto 12px;border-radius:50%;background:var(--lime-soft, #eef7f0);display:grid;place-items:center;font-size:28px;border:1px solid var(--line)"></div>
+        <h3 id="rolePopupTitle" style="margin-bottom:8px;color:var(--forest)"></h3>
+        <p id="rolePopupMessage" style="font-size:14px;line-height:1.5;margin-bottom:10px"></p>
+        <p id="rolePopupHint" class="muted" style="font-size:12.5px;line-height:1.45;margin-bottom:20px"></p>
+        <button type="button" class="btn btn-green" id="rolePopupOkBtn" style="width:100%">OK, Got It</button>
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) closeRoleRestrictionPopup();
+    });
+    modal.querySelector(".modal-close")?.addEventListener("click", closeRoleRestrictionPopup);
+    modal.querySelector("#rolePopupOkBtn")?.addEventListener("click", closeRoleRestrictionPopup);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && modal.classList.contains("active")) {
+        closeRoleRestrictionPopup();
+      }
+    });
+  }
+
+  const featureText = actionLabel ? ` <b>${escapeHtml(actionLabel)}</b>` : " this feature";
+  document.getElementById("rolePopupIcon").textContent = meta.icon;
+  document.getElementById("rolePopupTitle").textContent = meta.title;
+  document.getElementById("rolePopupMessage").innerHTML =
+    `Only <b>${meta.requiredLabel}</b> can access${featureText}. You are currently signed in as a <b>${meta.currentOpposite}</b>.`;
+  document.getElementById("rolePopupHint").textContent = meta.hint;
+
+  modal.classList.add("active");
+}
+window.showRoleRestrictionPopup = showRoleRestrictionPopup;
+
+function ensureRoleAccess(requiredRole, actionLabel) {
+  const activeRole = currentUser?.role || "generator";
+  if (activeRole === "admin" || activeRole === requiredRole) {
+    return true;
+  }
+  showRoleRestrictionPopup(requiredRole, actionLabel);
+  return false;
+}
+window.ensureRoleAccess = ensureRoleAccess;
+
+// Intercept navigation/CTA clicks based on role without removing any visible UI links
+document.addEventListener("click", (e) => {
+  const link = e.target?.closest?.("a[href]");
+  if (!link) return;
+  const href = (link.getAttribute("href") || "").trim().toLowerCase();
+
+  if (href.includes("list-waste.html")) {
+    if (!ensureRoleAccess("generator", "List Waste & AI Quality Assessment")) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    return;
+  }
+
+  // On Overview (home.html), featured card "Request ↗" buttons are Customer-only
+  if (href.includes("browse.html") && link.closest(".card-bottom")) {
+    if (!ensureRoleAccess("utilizer", "Requesting Biomass Material")) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
+});
+
+// ==========================================================================
 // 1. Initial Mock & Persistent Data
 // ==========================================================================
 const DEFAULT_LISTINGS = [
@@ -989,6 +1090,7 @@ function setupRequestModal() {
   const form = document.getElementById("requestForm");
 
   window.openRequestModal = function(listingId) {
+    if (!ensureRoleAccess("utilizer", "Submitting Biomass Requests")) return;
     const item = listings.find(x =>
       x.id === listingId ||
       x._id === listingId ||
@@ -1044,6 +1146,7 @@ function setupRequestModal() {
 
   form?.addEventListener("submit", async e => {
     e.preventDefault();
+    if (!ensureRoleAccess("utilizer", "Submitting Biomass Requests")) return;
     if (!activeListingForModal) return;
 
     const requestedQty = Number(document.getElementById("reqQuantity").value);
@@ -1148,11 +1251,22 @@ function initDashboard() {
   const roleTabs = document.querySelectorAll(".role-tab");
   let currentDashboardRole = currentUser.role === "generator" ? "farmer" : "utilizer";
 
+  // Keep active tab pill synced with the signed-in user's role on load
+  roleTabs.forEach(t => {
+    t.classList.toggle("active", t.dataset.role === currentDashboardRole);
+  });
+
   roleTabs.forEach(tab => {
     tab.addEventListener("click", () => {
+      const targetRole = tab.dataset.role;
+      const requiredBackendRole = targetRole === "farmer" ? "generator" : "utilizer";
+      const label = targetRole === "farmer" ? "Farmer Perspective" : "Utilizer (Customer) Perspective";
+      if (!ensureRoleAccess(requiredBackendRole, label)) {
+        return;
+      }
       roleTabs.forEach(t => t.classList.remove("active"));
       tab.classList.add("active");
-      currentDashboardRole = tab.dataset.role;
+      currentDashboardRole = targetRole;
       renderDashboard();
     });
   });
@@ -1401,6 +1515,7 @@ function initDashboard() {
   };
 
   window.deleteListing = async function(id) {
+    if (!ensureRoleAccess("generator", "Listing Management")) return;
     if (!confirm("Are you sure you want to delete this listing?")) return;
     const token = window.getValidAgriCycleToken();
     if (token) {
@@ -1505,6 +1620,7 @@ function initDashboard() {
   };
 
   window.quickPublishAnalysis = function(id) {
+    if (!ensureRoleAccess("generator", "Publishing Waste Listings")) return;
     const a = analyses.find(x => (x.id === id || x._id === id));
     if (!a) return;
 
@@ -1648,6 +1764,9 @@ function initRequestsPage() {
   };
 
   window.updateRequestStatus = async function(reqId, newStatus) {
+    if (["accepted", "rejected", "in_transit"].includes(newStatus)) {
+      if (!ensureRoleAccess("generator", "Accepting, Rejecting, or Dispatching Requests")) return;
+    }
     const req = requests.find(x => x.id === reqId || x._id === reqId);
     if (!req) return;
 
@@ -1916,6 +2035,11 @@ function initListWasteForm() {
   const form = document.getElementById("listingForm");
   if (!form) return;
 
+  // If a Customer navigates directly to list-waste.html, show the Farmer-only popup
+  if (currentUser?.role === "utilizer") {
+    ensureRoleAccess("generator", "List Waste & AI Quality Assessment");
+  }
+
   const testAiBtn = document.getElementById("testAiVerificationBtn");
   const aiProgressBar = document.getElementById("aiProgressBar");
   const aiResultPanel = document.getElementById("aiResultPanel");
@@ -1939,11 +2063,13 @@ function initListWasteForm() {
   // Photo Handling: Device, Camera, and URL
   // ==========================================
   window.triggerDeviceUpload = function() {
+    if (!ensureRoleAccess("generator", "Uploading Crop Residue Photos")) return;
     const fileInput = document.getElementById("deviceFileInput");
     if (fileInput) fileInput.click();
   };
 
   window.triggerCameraCapture = function() {
+    if (!ensureRoleAccess("generator", "Capturing Crop Residue Photos")) return;
     const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
 
     // On mobile devices, native capture input opens the camera directly
@@ -2012,6 +2138,7 @@ function initListWasteForm() {
   };
 
   window.toggleUrlInput = function() {
+    if (!ensureRoleAccess("generator", "Adding Crop Residue Photos")) return;
     const container = document.getElementById("urlInputContainer");
     if (container) {
       container.classList.toggle("hidden");
@@ -2181,6 +2308,7 @@ function initListWasteForm() {
 
   // CNN Image Assessment Simulator
   testAiBtn?.addEventListener("click", () => {
+    if (!ensureRoleAccess("generator", "AI Quality Verification")) return;
     let wasteType = document.getElementById("wasteType")?.value;
     const wasteTypeSelect = document.getElementById("wasteType");
 
@@ -2233,6 +2361,7 @@ function initListWasteForm() {
 
   form.addEventListener("submit", async e => {
     e.preventDefault();
+    if (!ensureRoleAccess("generator", "Publishing Waste Listings")) return;
 
     const name = document.getElementById("wasteType").value;
     const type = document.getElementById("listingType").value;
@@ -2382,6 +2511,7 @@ function initListWasteForm() {
 
   // 4. Run AI Vision Analysis
   window.runAiVisionAnalysis = async function() {
+    if (!ensureRoleAccess("generator", "AI Waste Vision Analysis")) return;
     const photo = window.activePhotoData || document.getElementById("imageUrlInput")?.value || "";
     const previewImg = document.getElementById("previewImageEl");
     const photoToUse = photo || (previewImg && previewImg.src && !previewImg.src.endsWith("#") ? previewImg.src : "https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=700&q=80");
@@ -2529,6 +2659,7 @@ function initListWasteForm() {
 
   // 5. Submit Final Quality Assessment
   window.submitFinalQualityAssessment = async function() {
+    if (!ensureRoleAccess("generator", "AI Quality Assessment & Valuation")) return;
     const category = document.getElementById("aiDetectedCategorySelect")?.value || "Rice Straw";
     const qty = Number(document.getElementById("farmerQtyInput")?.value || 0);
     const isUnknown = document.getElementById("moistureUnknownCheckbox")?.checked || false;
@@ -2733,6 +2864,7 @@ function initListWasteForm() {
 
   // 7. Publish Report as Listing
   window.publishReportAsListing = async function() {
+    if (!ensureRoleAccess("generator", "Publishing Waste Listings")) return;
     const report = window.currentAnalysisResult;
     if (!report) {
       showToast("Please calculate a quality assessment first.", "error");
@@ -2799,6 +2931,7 @@ function initListWasteForm() {
 
   // 8. Save Report Only
   window.saveReportOnly = function() {
+    if (!ensureRoleAccess("generator", "Saving Farmer Quality Reports")) return;
     const report = window.currentAnalysisResult;
     if (!report) {
       showToast("Please calculate a quality assessment first.", "error");
