@@ -197,10 +197,15 @@ export const createExchangeRequest = async (req, res) => {
       status: 'pending',
     });
 
+    const populatedExchange = await Exchange.findById(exchange._id)
+      .populate('listing', 'title wasteType pricePerKg location images')
+      .populate('generator', 'name phone organization email location')
+      .populate('utilizer', 'name phone organization email location');
+
     return res.status(201).json({
       success: true,
       message: 'Exchange request submitted to the waste generator',
-      data: exchange,
+      data: populatedExchange || exchange,
     });
   } catch (error) {
     console.error('Create exchange error:', error);

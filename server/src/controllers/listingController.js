@@ -33,22 +33,92 @@ export const createListing = async (req, res) => {
 
     // Parse coordinates [longitude, latitude]
     let coordinates = [];
-    if (Array.isArray(location.coordinates) && location.coordinates.length === 2) {
+    if (
+      Array.isArray(location.coordinates) &&
+      location.coordinates.length === 2 &&
+      location.coordinates[0] !== null &&
+      location.coordinates[0] !== undefined &&
+      location.coordinates[0] !== '' &&
+      location.coordinates[1] !== null &&
+      location.coordinates[1] !== undefined &&
+      location.coordinates[1] !== ''
+    ) {
       coordinates = [Number(location.coordinates[0]), Number(location.coordinates[1])];
-    } else if (location.lat !== undefined && location.lng !== undefined) {
+    } else if (
+      location.lat !== undefined &&
+      location.lat !== null &&
+      location.lat !== '' &&
+      location.lng !== undefined &&
+      location.lng !== null &&
+      location.lng !== ''
+    ) {
       coordinates = [Number(location.lng), Number(location.lat)];
     } else {
       return res.status(400).json({
         success: false,
-        message: 'Location coordinates must contain longitude and latitude',
+        message: 'GPS location coordinates (longitude and latitude) are required to publish a listing',
       });
     }
 
-    if (!isValidCoordinates(coordinates[1], coordinates[0])) {
+    if (
+      !isValidCoordinates(coordinates[1], coordinates[0]) ||
+      (coordinates[0] === 0 && coordinates[1] === 0)
+    ) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid coordinates: latitude must be between -90 and 90, longitude between -180 and 180',
+        message: 'Invalid GPS coordinates: please capture a valid device location using GPS',
       });
+    }
+
+    const VALID_WASTE_TYPES = [
+      'Paddy Straw',
+      'Rice Straw',
+      'Coconut Husk',
+      'Sugarcane Bagasse',
+      'Areca Leaf',
+      'Cotton Stalk',
+      'Corn Stover',
+      'Corn Stalks',
+      'Wheat Straw',
+      'Groundnut Shells',
+      'Banana Waste',
+      'Other Agricultural Residues',
+      'Other',
+    ];
+    const WASTE_TYPE_MAP = {
+      'rice straw': 'Rice Straw',
+      'paddy straw': 'Paddy Straw',
+      'coconut husk': 'Coconut Husk',
+      'sugarcane bagasse': 'Sugarcane Bagasse',
+      'areca leaf': 'Areca Leaf',
+      'cotton stalk': 'Cotton Stalk',
+      'corn stover': 'Corn Stover',
+      'corn stalks': 'Corn Stalks',
+      'wheat straw': 'Wheat Straw',
+      'groundnut shells': 'Groundnut Shells',
+      'banana waste': 'Banana Waste',
+      'other agricultural residues': 'Other Agricultural Residues',
+    };
+    const normalizedWasteType = VALID_WASTE_TYPES.includes(wasteType)
+      ? wasteType
+      : (WASTE_TYPE_MAP[String(wasteType).trim().toLowerCase()] || 'Other');
+
+    const normalizedImages = Array.isArray(images)
+      ? images
+          .filter(Boolean)
+          .map(img => (typeof img === 'string' ? { url: img } : img))
+          .filter(img => img && typeof img.url === 'string' && img.url.trim() !== '')
+      : [];
+
+    const VALID_GRADES = ['Grade A (High)', 'Grade B (Medium)', 'Grade C (Low)', 'Pending Assessment'];
+    let normalizedGrade = 'Pending Assessment';
+    if (VALID_GRADES.includes(qualityGrade)) {
+      normalizedGrade = qualityGrade;
+    } else if (typeof qualityGrade === 'string') {
+      const g = qualityGrade.toLowerCase();
+      if (g.includes('grade a') || g === 'a') normalizedGrade = 'Grade A (High)';
+      else if (g.includes('grade b') || g === 'b') normalizedGrade = 'Grade B (Medium)';
+      else if (g.includes('grade c') || g === 'c') normalizedGrade = 'Grade C (Low)';
     }
 
     if (isDBConnected()) {
@@ -56,19 +126,19 @@ export const createListing = async (req, res) => {
         const listing = await Listing.create({
           generator: req.user._id,
           title,
-          wasteType,
+          wasteType: normalizedWasteType,
           description,
           quantityKg: Number(quantityKg),
           availableQuantityKg: Number(quantityKg),
           pricePerKg: pricePerKg !== undefined ? Number(pricePerKg) : 0,
-          images: images || [],
-          qualityGrade: qualityGrade || 'Pending Assessment',
+          images: normalizedImages,
+          qualityGrade: normalizedGrade,
           moisturePercentage,
           availableUntil,
           location: {
             type: 'Point',
             coordinates,
-            address: location.address || 'Address not specified',
+            address: location.address || `GPS: ${coordinates[1].toFixed(4)}, ${coordinates[0].toFixed(4)}`,
             city: location.city || '',
             state: location.state || 'Karnataka',
           },
@@ -80,6 +150,12 @@ export const createListing = async (req, res) => {
           data: listing,
         });
       } catch (dbErr) {
+        if (dbErr.name === 'ValidationError' || dbErr.name === 'CastError') {
+          return res.status(400).json({
+            success: false,
+            message: dbErr.message || 'Listing validation failed',
+          });
+        }
         console.warn('DB createListing failed, saving to memory store:', dbErr.message);
       }
     }
@@ -162,19 +238,24 @@ export const getAllListings = async (req, res) => {
       if (minQuantity) filtered = filtered.filter(l => Number(l.availableQuantityKg) >= Number(minQuantity));
       if (maxQuantity) filtered = filtered.filter(l => Number(l.availableQuantityKg) <= Number(maxQuantity));
 
-      if (lat !== undefined && lng !== undefined) {
+      const hasCoords = lat !== undefined && lng !== undefined && lat !== '' && lng !== '';
+      if (hasCoords) {
         const uLat = Number(lat);
         const uLng = Number(lng);
-        if (!isValidCoordinates(uLat, uLng)) {
+        if (!isValidCoordinates(uLat, uLng) || (uLat === 0 && uLng === 0)) {
           return res.status(400).json({
             success: false,
             message: 'Invalid coordinates: lat must be between -90 and 90, lng between -180 and 180',
           });
         }
         filtered = filtered.map(item => {
-          const iLng = item.location?.coordinates?.[0];
-          const iLat = item.location?.coordinates?.[1];
-          const distanceKm = (iLng !== undefined && iLat !== undefined)
+          const iLng = Number(item.location?.coordinates?.[0]);
+          const iLat = Number(item.location?.coordinates?.[1]);
+          const hasItemCoords =
+            item.location?.coordinates?.length === 2 &&
+            isValidCoordinates(iLat, iLng) &&
+            !(iLat === 0 && iLng === 0);
+          const distanceKm = hasItemCoords
             ? calculateHaversineDistance(uLat, uLng, iLat, iLng)
             : null;
           return { ...item, distanceKm };
@@ -221,7 +302,7 @@ export const getAllListings = async (req, res) => {
     }
 
     // Geospatial proximity filtering using MongoDB $centerSphere
-    const hasCoordinates = lat !== undefined && lng !== undefined;
+    const hasCoordinates = lat !== undefined && lng !== undefined && lat !== '' && lng !== '';
     let userLat;
     let userLng;
 
@@ -229,7 +310,7 @@ export const getAllListings = async (req, res) => {
       userLat = Number(lat);
       userLng = Number(lng);
 
-      if (!isValidCoordinates(userLat, userLng)) {
+      if (!isValidCoordinates(userLat, userLng) || (userLat === 0 && userLng === 0)) {
         return res.status(400).json({
           success: false,
           message: 'Invalid coordinates: lat must be between -90 and 90, lng between -180 and 180',
@@ -267,11 +348,15 @@ export const getAllListings = async (req, res) => {
     // Calculate exact Haversine distance if user provided coordinates
     if (hasCoordinates) {
       listings = listings.map((item) => {
-        const itemLng = item.location?.coordinates?.[0];
-        const itemLat = item.location?.coordinates?.[1];
+        const itemLng = Number(item.location?.coordinates?.[0]);
+        const itemLat = Number(item.location?.coordinates?.[1]);
+        const hasItemCoords =
+          item.location?.coordinates?.length === 2 &&
+          isValidCoordinates(itemLat, itemLng) &&
+          !(itemLat === 0 && itemLng === 0);
 
         let distanceKm = null;
-        if (itemLng !== undefined && itemLat !== undefined) {
+        if (hasItemCoords) {
           distanceKm = calculateHaversineDistance(userLat, userLng, itemLat, itemLng);
         }
 

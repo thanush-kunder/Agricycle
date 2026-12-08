@@ -308,11 +308,12 @@
 
             <div style="margin-top:14px">
               <label>
-                District & Village Location *
+                District & Village Location (GPS Required to Publish) *
                 <div style="display:flex;gap:8px;margin-top:4px">
-                  <input type="text" id="farmerLocationInput" placeholder="e.g. Mandya Village Road, Karnataka" style="flex:1" required>
+                  <input type="text" id="farmerLocationInput" placeholder="Click GPS to capture device coordinates" style="flex:1" required>
                   <button type="button" class="btn btn-outline btn-sm" onclick="grabGpsForFarmer()">📍 GPS</button>
                 </div>
+                <small id="aiGpsStatusBadge" style="display:block;margin-top:4px;font-size:12px;color:var(--muted)">GPS coordinates not captured yet. Click 📍 GPS before publishing.</small>
               </label>
             </div>
 
@@ -491,16 +492,31 @@
                 <option value="Dharwad, Karnataka">Dharwad (Cotton / Wheat)</option>
                 <option value="Mysore, Karnataka">Mysore Rural</option>
                 <option value="Shimoga, Karnataka">Shimoga</option>
+                <option value="Other">Other (Enter District &amp; Place manually)</option>
               </select>
             </label>
 
+            <div id="otherDistrictFields" class="hidden" style="grid-column:1 / -1;display:grid;grid-template-columns:1fr 1fr;gap:12px">
+              <label>
+                Manual District Name *
+                <input type="text" id="customDistrictInput" placeholder="e.g. Tumakuru, Kodagu, Pune">
+              </label>
+              <label>
+                Manual Place / Village Name *
+                <input type="text" id="customPlaceInput" placeholder="e.g. Gubbi, Virajpet, Kothrud">
+              </label>
+            </div>
+
             <!-- Location & GPS -->
             <label>
-              Address / Village / GPS *
+              Address / Village & Mandatory GPS *
               <div style="display:flex;gap:6px">
-                <input type="text" id="location" placeholder="e.g. Mandya Village Road" required>
+                <input type="text" id="location" placeholder="Click 📍 GPS to capture real coordinates" required>
                 <button type="button" class="btn btn-outline btn-sm" id="useGpsBtn" title="Grab GPS coordinates">📍 GPS</button>
               </div>
+              <small id="gpsStatusBadge" style="display:block;margin-top:4px;font-size:12px;color:var(--muted)">GPS coordinates not captured yet. Click 📍 GPS to lock device location.</small>
+              <input type="hidden" id="capturedLat" value="">
+              <input type="hidden" id="capturedLng" value="">
             </label>
 
             <div class="full">
@@ -579,6 +595,7 @@
   </div>
 
   <script src="config.js"></script>
+  <script src="i18n.js"></script>
   <script src="script.js"></script>
 </body>
 </html>

@@ -131,6 +131,8 @@
             <input type="range" id="maxDistanceSlider" min="10" max="350" value="250" class="calc-slider" style="width:110px;margin:0 6px">
             <b id="distanceValueLabel">250 km</b>
           </label>
+          <button type="button" class="btn btn-outline btn-sm" id="customerUseGpsBtn" style="margin-left:8px" title="Capture your device GPS for accurate distances">📍 My GPS</button>
+          <span id="customerGpsStatus" style="font-size:12px;margin-left:8px;color:var(--muted)"></span>
         </div>
 
         <div class="filter-group">
@@ -275,6 +277,7 @@
   <!-- Leaflet JS CDN -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="config.js"></script>
+  <script src="i18n.js"></script>
   <script src="script.js"></script>
 </body>
 </html>

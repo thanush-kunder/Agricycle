@@ -564,9 +564,9 @@ const USERS = {
     name: "Farmer",
     role: "generator",
     label: "🌾 Farmer",
-    location: "Mandya, Karnataka",
-    lat: 12.5242,
-    lng: 76.8958,
+    location: "Karnataka",
+    lat: null,
+    lng: null,
     phone: "+91 98765 43210"
   },
   utilizer: {
@@ -574,9 +574,9 @@ const USERS = {
     name: "Customer",
     role: "utilizer",
     label: "🛒 Customer",
-    location: "Mysore, Karnataka",
-    lat: 12.2958,
-    lng: 76.6394,
+    location: "Karnataka",
+    lat: null,
+    lng: null,
     phone: "+91 98450 12345"
   }
 };
@@ -599,20 +599,100 @@ if (currentUser) {
 // ==========================================================================
 // 2. Haversine Formula for Distance Calculation (Matching Backend)
 // ==========================================================================
+function isValidGpsCoordPair(lat, lng) {
+  if (lat === null || lat === undefined || lat === "" || lng === null || lng === undefined || lng === "") {
+    return false;
+  }
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) return false;
+  if (nLat < -90 || nLat > 90 || nLng < -180 || nLng > 180) return false;
+  if (nLat === 0 && nLng === 0) return false;
+  return true;
+}
+
 function calculateDistanceKm(lat1, lon1, lat2, lon2) {
-  // Fix: use null/undefined check instead of falsy so 0° coordinates are handled correctly
-  if (lat1 == null || lon1 == null || lat2 == null || lon2 == null) return 15; // default fallback
+  if (!isValidGpsCoordPair(lat1, lon1) || !isValidGpsCoordPair(lat2, lon2)) {
+    return null;
+  }
+  const nLat1 = Number(lat1);
+  const nLon1 = Number(lon1);
+  const nLat2 = Number(lat2);
+  const nLon2 = Number(lon2);
   const R = 6371; // Earth radius in km
-  const dLat = (lat2 - lat1) * (Math.PI / 180);
-  const dLon = (lon2 - lon1) * (Math.PI / 180);
+  const dLat = (nLat2 - nLat1) * (Math.PI / 180);
+  const dLon = (nLon2 - nLon1) * (Math.PI / 180);
   const a =
     Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(lat1 * (Math.PI / 180)) *
-      Math.cos(lat2 * (Math.PI / 180)) *
+    Math.cos(nLat1 * (Math.PI / 180)) *
+      Math.cos(nLat2 * (Math.PI / 180)) *
       Math.sin(dLon / 2) *
       Math.sin(dLon / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return Math.round(R * c);
+  return Number((R * c).toFixed(2));
+}
+
+function formatListingDistance(distanceKm) {
+  if (distanceKm === null || distanceKm === undefined || !Number.isFinite(Number(distanceKm))) {
+    return "Distance unavailable";
+  }
+  return `${Number(distanceKm).toFixed(2)} km away`;
+}
+
+function formatPlaceAndCoords(placeName, lat, lng) {
+  const cleanPlace = typeof placeName === "string" ? placeName.trim() : "";
+  if (!isValidGpsCoordPair(lat, lng)) {
+    return cleanPlace || "Location unavailable";
+  }
+  const coordStr = `${Number(lat).toFixed(4)}, ${Number(lng).toFixed(4)}`;
+  if (!cleanPlace) return `GPS (${coordStr})`;
+  if (cleanPlace.includes(coordStr)) return cleanPlace;
+  if (/^gps[:\s(]/i.test(cleanPlace)) return cleanPlace;
+  return `${cleanPlace} (${coordStr})`;
+}
+
+function requestCurrentDeviceGps(onSuccess, onError) {
+  if (!navigator.geolocation) {
+    onError({ code: 0, message: "Geolocation is not supported by your browser." });
+    return;
+  }
+  if (typeof window !== "undefined" && window.isSecureContext === false) {
+    onError({
+      code: 1,
+      message: "Browser geolocation requires HTTPS or http://localhost:5000. Please open AgriCycle on localhost:5000 or HTTPS."
+    });
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(
+    onSuccess,
+    err => {
+      if (err && (err.code === 2 || err.code === 3)) {
+        navigator.geolocation.getCurrentPosition(
+          onSuccess,
+          onError,
+          { enableHighAccuracy: false, timeout: 15000, maximumAge: 0 }
+        );
+      } else {
+        onError(err);
+      }
+    },
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+  );
+}
+
+async function reverseGeocodePlaceName(lat, lng) {
+  if (!isValidGpsCoordPair(lat, lng)) return "";
+  try {
+    const res = await fetch(
+      `${window.getAgriCycleApiBase()}/api/auth/reverse-geocode?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`,
+      { signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(3500) : undefined }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.placeName) return String(data.placeName).trim();
+    }
+  } catch (_) {}
+  return "";
 }
 
 // Compute distance from current user
@@ -624,13 +704,19 @@ listings.forEach(item => {
  * Normalizes a backend Listing document into the UI card/table format.
  */
 function normalizeBackendListing(item) {
-  const coords = item.location?.coordinates || [];
-  const lng = coords[0] !== undefined ? Number(coords[0]) : (item.lng ?? 76.8958);
-  const lat = coords[1] !== undefined ? Number(coords[1]) : (item.lat ?? 12.5242);
+  const coords = Array.isArray(item.location?.coordinates) ? item.location.coordinates : [];
+  const rawLng = coords.length === 2 ? coords[0] : item.lng;
+  const rawLat = coords.length === 2 ? coords[1] : item.lat;
+  const hasValidCoords = isValidGpsCoordPair(rawLat, rawLng);
+  const lng = hasValidCoords ? Number(rawLng) : null;
+  const lat = hasValidCoords ? Number(rawLat) : null;
   const wasteType = item.wasteType || item.cropCategory || item.name || "Agricultural Residue";
   const price = Number(item.pricePerKg ?? item.price ?? 0);
   const isFree = Boolean(item.isFree || price === 0);
   const grade = item.qualityGrade || "Grade A (High)";
+
+  const firstImg = Array.isArray(item.images) ? item.images[0] : null;
+  const resolvedImg = (firstImg && typeof firstImg === "object" ? firstImg.url : firstImg) || item.image || "";
 
   return {
     id: item._id || item.id,
@@ -649,10 +735,10 @@ function normalizeBackendListing(item) {
     farmerContact: item.generator?.phone || item.farmerContact || "+91 98765 43210",
     generatorId: item.generator?._id || item.generator || null,
     emoji: getCategoryEmoji(wasteType),
-    image: (Array.isArray(item.images) && item.images[0]) || item.image || "",
+    image: resolvedImg,
     verified: !grade.toLowerCase().includes("pending"),
     qualityGrade: grade,
-    moisture: item.moisturePercentage ?? item.moisture ?? 14,
+    moisture: item.moisturePercentage ?? item.moisture ?? null,
     distanceKm: calculateDistanceKm(currentUser.lat, currentUser.lng, lat, lng),
     dateAdded: (item.createdAt || new Date().toISOString()).split("T")[0]
   };
@@ -665,8 +751,13 @@ function normalizeBackendExchange(ex) {
   const listingObj = ex.listing && typeof ex.listing === "object" ? ex.listing : {};
   const genObj = ex.generator && typeof ex.generator === "object" ? ex.generator : {};
   const utilObj = ex.utilizer && typeof ex.utilizer === "object" ? ex.utilizer : {};
+  const utilLoc = utilObj.location && typeof utilObj.location === "object" ? utilObj.location : {};
+  const hasUtilCoords = isValidGpsCoordPair(utilLoc.lat ?? ex.utilizerLat, utilLoc.lng ?? ex.utilizerLng);
+  const utilizerLat = hasUtilCoords ? Number(utilLoc.lat ?? ex.utilizerLat) : null;
+  const utilizerLng = hasUtilCoords ? Number(utilLoc.lng ?? ex.utilizerLng) : null;
+  const utilizerLocation = (utilLoc.address || utilLoc.city || ex.utilizerLocation || "").trim();
   const material = listingObj.title || listingObj.wasteType || ex.material || "Agricultural Residue";
-  const loc = listingObj.location?.address || listingObj.location?.city || ex.location || "Karnataka";
+  const loc = listingObj.location?.address || listingObj.location?.city || ex.location || "";
   const pickupRaw = ex.proposedPickupDate || ex.proposedDate || new Date().toISOString();
 
   return {
@@ -681,6 +772,9 @@ function normalizeBackendExchange(ex) {
     generatorId: genObj._id || (typeof ex.generator === "string" ? ex.generator : null),
     utilizer: utilObj.name ? `${utilObj.name} (Customer)` : (ex.utilizerName || "AgriCycle Buyer"),
     utilizerId: utilObj._id || (typeof ex.utilizer === "string" ? ex.utilizer : null),
+    utilizerLocation,
+    utilizerLat,
+    utilizerLng,
     status: ex.status || "pending",
     proposedDate: String(pickupRaw).split("T")[0],
     deliveryMethod: ex.deliveryMethod || "self_pickup",
@@ -710,6 +804,35 @@ function renderDataModeBanner(isLive, label) {
     ? `🟢 Live Backend Data — ${label}`
     : `🟡 Sample / Offline Demo Data — ${label} (showing cached/sample records because backend or sign-in is offline)`;
   return `<div style="${badgeStyle}padding:10px 14px;border-radius:10px;font-size:12.5px;font-weight:600;margin-bottom:16px">${text}</div>`;
+}
+
+/**
+ * Refreshes the active signed-in user's profile and GPS coordinates from /api/auth/me.
+ */
+async function syncCurrentUserFromBackend(onUpdated) {
+  const token = window.getValidAgriCycleToken?.();
+  if (!token) return false;
+  try {
+    const res = await fetch(`${window.getAgriCycleApiBase()}/api/auth/me`, {
+      headers: { "Authorization": `Bearer ${token}` }
+    });
+    if (!res.ok) return false;
+    const payload = await res.json();
+    const authUser = payload?.user;
+    if (payload?.success && authUser) {
+      const hasValidLoc = isValidGpsCoordPair(authUser.location?.lat, authUser.location?.lng);
+      currentUser.id = authUser._id || currentUser.id;
+      currentUser.name = authUser.name || currentUser.name;
+      currentUser.role = authUser.role || currentUser.role;
+      currentUser.location = authUser.location?.address || currentUser.location;
+      currentUser.lat = hasValidLoc ? Number(authUser.location.lat) : null;
+      currentUser.lng = hasValidLoc ? Number(authUser.location.lng) : null;
+      saveData("agricycle_active_user", currentUser);
+      if (typeof onUpdated === "function") onUpdated();
+      return true;
+    }
+  } catch (_) {}
+  return false;
 }
 
 /**
@@ -764,8 +887,11 @@ async function syncExchangesFromBackend(onUpdated) {
 const toastEl = document.getElementById("toast");
 function showToast(message, type = "info") {
   if (!toastEl) return;
+  const translated = typeof window.translateAgriCycleMessage === "function"
+    ? window.translateAgriCycleMessage(message)
+    : message;
   const icon = type === "success" ? "✓" : type === "error" ? "⚠" : "ℹ";
-  toastEl.innerHTML = `<span>${icon}</span> <span>${message}</span>`;
+  toastEl.innerHTML = `<span>${icon}</span> <span>${translated}</span>`;
   toastEl.classList.add("show");
   clearTimeout(showToast.timer);
   showToast.timer = setTimeout(() => toastEl.classList.remove("show"), 3200);
@@ -910,6 +1036,88 @@ function initBrowsePage() {
     });
   }
 
+  const customerGpsBtn = document.getElementById("customerUseGpsBtn");
+  const customerGpsStatus = document.getElementById("customerGpsStatus");
+  let userLocationMarker = null;
+
+  function updateCustomerGpsStatusBanner() {
+    if (!customerGpsStatus) return;
+    if (currentUser?.role !== "utilizer") {
+      customerGpsStatus.textContent = "";
+      return;
+    }
+    if (isValidGpsCoordPair(currentUser?.lat, currentUser?.lng)) {
+      customerGpsStatus.style.color = "var(--green)";
+      customerGpsStatus.textContent = `✓ ${formatPlaceAndCoords(currentUser.location, currentUser.lat, currentUser.lng)}`;
+    } else {
+      customerGpsStatus.style.color = "#b45309";
+      customerGpsStatus.textContent = "GPS not saved — click 📍 My GPS for distances";
+    }
+  }
+
+  function updateUserLocationMarker() {
+    if (!leafletMap || typeof L === "undefined") return;
+    if (userLocationMarker) {
+      leafletMap.removeLayer(userLocationMarker);
+      userLocationMarker = null;
+    }
+    if (currentUser?.role === "utilizer" && isValidGpsCoordPair(currentUser?.lat, currentUser?.lng)) {
+      const userIcon = L.divIcon({
+        className: "user-loc-icon",
+        html: `<div style="background:#143d28;color:#fff;border-radius:50%;width:30px;height:30px;display:grid;place-items:center;font-size:16px;border:2px solid #d6ef92;box-shadow:0 4px 10px rgba(0,0,0,0.3)">📍</div>`,
+        iconSize: [30, 30]
+      });
+      userLocationMarker = L.marker([Number(currentUser.lat), Number(currentUser.lng)], { icon: userIcon })
+        .addTo(leafletMap)
+        .bindPopup(`<b>Your Current Location:</b><br>${formatPlaceAndCoords(currentUser.location, currentUser.lat, currentUser.lng)}`);
+    }
+  }
+
+  customerGpsBtn?.addEventListener("click", () => {
+    showToast("Capturing your GPS location...", "info");
+    requestCurrentDeviceGps(
+      async pos => {
+        const lat = Number(pos.coords.latitude);
+        const lng = Number(pos.coords.longitude);
+        if (!isValidGpsCoordPair(lat, lng)) {
+          showToast("Invalid GPS coordinates received.", "error");
+          return;
+        }
+        const placeName = await reverseGeocodePlaceName(lat, lng);
+        const resolvedAddress = placeName || `GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+        currentUser.lat = lat;
+        currentUser.lng = lng;
+        currentUser.location = resolvedAddress;
+        saveData("agricycle_active_user", currentUser);
+
+        const token = window.getValidAgriCycleToken?.();
+        if (token) {
+          try {
+            const profRes = await fetch(`${window.getAgriCycleApiBase()}/api/auth/profile`, {
+              method: "PUT",
+              headers: getJsonAuthHeaders(),
+              body: JSON.stringify({ location: { address: resolvedAddress, lat, lng } })
+            });
+            const profData = await profRes.json().catch(() => ({}));
+            if (profRes.ok && profData?.user?.location) {
+              currentUser.lat = Number(profData.user.location.lat);
+              currentUser.lng = Number(profData.user.location.lng);
+              currentUser.location = profData.user.location.address || resolvedAddress;
+              saveData("agricycle_active_user", currentUser);
+            }
+          } catch (_) {}
+        }
+        updateUserLocationMarker();
+        updateCustomerGpsStatusBanner();
+        renderListings();
+        showToast(`GPS saved: ${formatPlaceAndCoords(currentUser.location, currentUser.lat, currentUser.lng)}`, "success");
+      },
+      err => {
+        showToast(err?.message || (err?.code === 1 ? "GPS permission denied." : "Unable to capture GPS location."), "error");
+      }
+    );
+  });
+
   // Init Leaflet Map if library available
   function setupMap() {
     const mapDiv = document.getElementById("map");
@@ -920,15 +1128,7 @@ function initBrowsePage() {
       attribution: '&copy; <a href="https://www.openstreetmap.org/">OpenStreetMap</a>'
     }).addTo(leafletMap);
 
-    // Add current user location marker
-    const userIcon = L.divIcon({
-      className: "user-loc-icon",
-      html: `<div style="background:#143d28;color:#fff;border-radius:50%;width:30px;height:30px;display:grid;place-items:center;font-size:16px;border:2px solid #d6ef92;box-shadow:0 4px 10px rgba(0,0,0,0.3)">📍</div>`,
-      iconSize: [30, 30]
-    });
-    L.marker([currentUser.lat, currentUser.lng], { icon: userIcon })
-      .addTo(leafletMap)
-      .bindPopup(`<b>Your Current Location:</b><br>${currentUser.location}`);
+    updateUserLocationMarker();
   }
 
   function updateMapMarkers(data) {
@@ -937,6 +1137,7 @@ function initBrowsePage() {
     mapMarkers = [];
 
     data.forEach(item => {
+      if (!isValidGpsCoordPair(item.lat, item.lng)) return;
       const pinHtml = `<div style="background:#fff;border:2px solid #2b774a;border-radius:50%;width:34px;height:34px;display:grid;place-items:center;font-size:18px;box-shadow:0 3px 8px rgba(0,0,0,0.2)">${item.emoji}</div>`;
       const customIcon = L.divIcon({
         className: "custom-crop-marker",
@@ -946,12 +1147,18 @@ function initBrowsePage() {
         popupAnchor: [0, -32]
       });
 
-      const marker = L.marker([item.lat, item.lng], { icon: customIcon }).addTo(leafletMap);
+      const marker = L.marker([Number(item.lat), Number(item.lng)], { icon: customIcon }).addTo(leafletMap);
+      const isCustomerView = currentUser?.role === "utilizer";
+      const distLabel = formatListingDistance(item.distanceKm);
+      const gpsLocationLabel = formatPlaceAndCoords(item.location, item.lat, item.lng);
+      const popupLocationHtml = isCustomerView
+        ? `${gpsLocationLabel} (${distLabel})`
+        : `${gpsLocationLabel}`;
       const popupContent = `
         <div class="popup-card">
           <h4>${item.emoji} ${item.name}</h4>
           <p class="popup-meta"><b>Qty:</b> ${item.availableQuantity} kg | <b>Price:</b> ${item.type === 'Sell' ? '₹' + item.price + '/kg' : item.type}</p>
-          <p class="popup-meta"><b>Location:</b> ${item.location} (~${item.distanceKm} km away)</p>
+          <p class="popup-meta"><b>Location:</b> ${popupLocationHtml}</p>
           <p class="popup-meta"><b>Farmer:</b> ${item.farmerName}</p>
           <button class="btn btn-green btn-sm" onclick="openRequestModal('${item.id}')">Request This Material ↗</button>
         </div>
@@ -962,6 +1169,17 @@ function initBrowsePage() {
   }
 
   function renderListings() {
+    const isCustomerView = currentUser?.role === "utilizer";
+    if (customerGpsBtn) {
+      customerGpsBtn.style.display = isCustomerView ? "" : "none";
+    }
+    updateCustomerGpsStatusBanner();
+    listings.forEach(item => {
+      item.distanceKm = isCustomerView
+        ? calculateDistanceKm(currentUser?.lat, currentUser?.lng, item.lat, item.lng)
+        : null;
+    });
+
     const q = (searchInput?.value || "").trim().toLowerCase();
     const loc = (locationInput?.value || "").trim().toLowerCase();
     const selectedTypes = [...document.querySelectorAll('input[name="type"]:checked')].map(x => x.value);
@@ -973,13 +1191,13 @@ function initBrowsePage() {
       const matchLoc = !loc || item.location.toLowerCase().includes(loc) || item.state.toLowerCase().includes(loc);
       const matchType = !selectedTypes.length || selectedTypes.includes(item.type);
       const matchVerified = !requireVerified || item.verified;
-      const matchDist = item.distanceKm <= maxDist;
+      const matchDist = !isCustomerView || item.distanceKm === null || item.distanceKm <= maxDist;
       return matchQ && matchLoc && matchType && matchVerified && matchDist;
     });
 
     const sort = sortSelect?.value || "recommended";
     if (sort === "distance") {
-      filtered.sort((a, b) => a.distanceKm - b.distanceKm);
+      filtered.sort((a, b) => (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity));
     } else if (sort === "quantity") {
       filtered.sort((a, b) => b.availableQuantity - a.availableQuantity);
     } else if (sort === "price_asc") {
@@ -1025,10 +1243,12 @@ function initBrowsePage() {
           </div>
           <p class="meta">
             <span>⚖ <b>${item.availableQuantity} kg</b> available</span>
-            <span>⌖ <b>${item.distanceKm} km</b> away (${item.location})</span>
+            ${isCustomerView
+              ? `<span>⌖ <b>${formatListingDistance(item.distanceKm)}</b> (${formatPlaceAndCoords(item.location, item.lat, item.lng)})</span>`
+              : `<span>📍 <b>${formatPlaceAndCoords(item.location, item.lat, item.lng)}</b></span>`}
           </p>
           <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">
-            Farmer: <b>${item.farmerName}</b> • Moisture: <b>${item.moisture}%</b>
+            Farmer: <b>${item.farmerName}</b> • Moisture: <b>${item.moisture != null ? `${item.moisture}%` : "Unmeasured"}</b>
           </div>
           <div class="card-bottom">
             <strong>${priceDisplay}</strong>
@@ -1054,6 +1274,11 @@ function initBrowsePage() {
 
     setupMap();
     renderListings();
+    syncCurrentUserFromBackend(() => {
+      updateUserLocationMarker();
+      updateCustomerGpsStatusBanner();
+      renderListings();
+    });
     syncListingsFromBackend(() => {
       renderListings();
       if (idParam) window.openRequestModal?.(idParam);
@@ -1215,6 +1440,9 @@ function setupRequestModal() {
       totalAmount: unitPrice * requestedQty,
       generator: `${activeListingForModal.farmerName} (Farmer)`,
       utilizer: currentUser.name,
+      utilizerLocation: currentUser.location || "",
+      utilizerLat: isValidGpsCoordPair(currentUser?.lat, currentUser?.lng) ? Number(currentUser.lat) : null,
+      utilizerLng: isValidGpsCoordPair(currentUser?.lat, currentUser?.lng) ? Number(currentUser.lng) : null,
       status: "pending",
       proposedDate: effectivePickupDate,
       deliveryMethod: deliveryMethod,
@@ -1440,7 +1668,10 @@ function initDashboard() {
     } else {
       // Utilizer View: Smart Proximity Recommendations + Outbound Requests
       // Proximity score matching (using Haversine)
-      const recommendations = [...listings].sort((a, b) => a.distanceKm - b.distanceKm).slice(0, 4);
+      listings.forEach(item => {
+        item.distanceKm = calculateDistanceKm(currentUser?.lat, currentUser?.lng, item.lat, item.lng);
+      });
+      const recommendations = [...listings].sort((a, b) => (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity)).slice(0, 4);
 
       roleSpecificHtml = `
         <div class="section-head">
@@ -1454,7 +1685,7 @@ function initDashboard() {
 
         <div class="cards" style="margin-bottom:40px">
           ${recommendations.map(item => {
-            const matchScore = Math.max(70, Math.min(99, 100 - item.distanceKm));
+            const matchScore = item.distanceKm != null ? Math.max(70, Math.min(99, Math.round(100 - item.distanceKm))) : 80;
             return `
               <article class="card">
                 <div class="card-img-wrap">
@@ -1472,10 +1703,10 @@ function initDashboard() {
                     <span class="pill ${item.type === 'Exchange' ? 'exchange' : item.type === 'Free' ? 'free' : ''}">${item.type}</span>
                   </div>
                   <p class="meta">
-                    <span>⌖ <b>${item.distanceKm} km</b> away</span>
+                    <span>⌖ <b>${formatListingDistance(item.distanceKm)}</b></span>
                     <span>⚖ <b>${item.availableQuantity} kg</b> available</span>
                   </p>
-                  <p style="font-size:11.5px;color:var(--muted);margin-bottom:12px">${item.farmerName} • Moisture ${item.moisture}%</p>
+                  <p style="font-size:11.5px;color:var(--muted);margin-bottom:12px">${item.farmerName} • Moisture ${item.moisture != null ? `${item.moisture}%` : "Unmeasured"}</p>
                   <button class="btn btn-green btn-sm" style="width:100%" onclick="openRequestModal('${item.id}')">Instant Request ↗</button>
                 </div>
               </article>
@@ -1624,16 +1855,23 @@ function initDashboard() {
     const a = analyses.find(x => (x.id === id || x._id === id));
     if (!a) return;
 
+    const lat = isValidGpsCoordPair(a.lat, a.lng) ? Number(a.lat) : null;
+    const lng = isValidGpsCoordPair(a.lat, a.lng) ? Number(a.lng) : null;
+    if (!isValidGpsCoordPair(lat, lng)) {
+      showToast("GPS coordinates are required to publish this report. Please open List Waste and click 📍 GPS.", "error");
+      return;
+    }
+
     const newListing = {
       id: `lst_ai_${Date.now()}`,
       name: a.wasteCategory,
       cropCategory: a.wasteCategory,
       quantity: a.farmerInputs?.quantityKg || a.quantityKg || 1000,
       availableQuantity: a.farmerInputs?.quantityKg || a.quantityKg || 1000,
-      location: a.farmerInputs?.location || a.location || "Mandya, Karnataka",
+      location: a.farmerInputs?.location || a.location || "GPS Verified Location",
       state: "Karnataka",
-      lat: 12.5242,
-      lng: 76.8958,
+      lat,
+      lng,
       type: "Sell",
       price: a.valuation?.estimatedPricePerKg || 2.0,
       farmerName: currentUser.name || "Thanush Kunder",
@@ -1746,6 +1984,19 @@ function initRequestsPage() {
         ? ` <span class="pill exchange" style="font-size:10px;padding:2px 6px">Sample</span>`
         : "";
 
+      let customerLocHtml = "";
+      if (!isBuyerRole) {
+        const hasCustCoords = isValidGpsCoordPair(r.utilizerLat, r.utilizerLng);
+        if (hasCustCoords) {
+          const placePart = r.utilizerLocation ? `${r.utilizerLocation} • ` : "";
+          customerLocHtml = `<div style="margin-top:4px;font-size:11.5px;color:var(--green)"><b>Customer GPS:</b> ${placePart}Lat: ${Number(r.utilizerLat).toFixed(4)}, Lng: ${Number(r.utilizerLng).toFixed(4)}</div>`;
+        } else if (r.utilizerLocation) {
+          customerLocHtml = `<div style="margin-top:4px;font-size:11.5px;color:var(--muted)"><b>Customer Location:</b> ${r.utilizerLocation} (GPS unavailable)</div>`;
+        } else {
+          customerLocHtml = `<div style="margin-top:4px;font-size:11.5px;color:var(--muted)"><b>Customer Location:</b> Location unavailable</div>`;
+        }
+      }
+
       return `
         <tr>
           <td><b>${r.id}</b>${sampleBadge}</td>
@@ -1754,6 +2005,7 @@ function initRequestsPage() {
           <td>
             <div><b>From:</b> ${r.generator}</div>
             <div><b>To:</b> ${r.utilizer}</div>
+            ${customerLocHtml}
           </td>
           <td>${r.proposedDate}<br><small class="muted">${r.deliveryMethod.replace('_', ' ')}</small></td>
           <td><span class="status ${statusClass}">${r.status.toUpperCase()}</span></td>
@@ -2053,7 +2305,7 @@ function initListWasteForm() {
   let aiVerifiedResult = {
     verified: false,
     grade: "Pending Assessment",
-    moisture: 15,
+    moisture: null,
     confidence: 0
   };
 
@@ -2280,83 +2532,166 @@ function initListWasteForm() {
     if (alertBox) alertBox.classList.add("hidden");
   };
 
-  // Location selector presets
+  // Location selector presets (with "Other" manual district & place inputs)
+  const otherDistrictBox = document.getElementById("otherDistrictFields");
+  const customDistrictInput = document.getElementById("customDistrictInput");
+  const customPlaceInput = document.getElementById("customPlaceInput");
+
   districtSelect?.addEventListener("change", () => {
-    if (districtSelect.value) {
+    const isOther = districtSelect.value === "Other";
+    if (otherDistrictBox) {
+      otherDistrictBox.classList.toggle("hidden", !isOther);
+      otherDistrictBox.style.display = isOther ? "grid" : "none";
+    }
+    if (customDistrictInput) customDistrictInput.required = isOther;
+    if (customPlaceInput) customPlaceInput.required = isOther;
+    if (!isOther && districtSelect.value && !isValidGpsCoordPair(capturedGpsCoords.lat, capturedGpsCoords.lng)) {
       locationInput.value = districtSelect.value;
     }
   });
 
-  // Browser Geolocation
+  let capturedGpsCoords = { lat: null, lng: null };
+
+  function setCapturedGps(lat, lng, sourceBadgeId = "gpsStatusBadge") {
+    const valid = isValidGpsCoordPair(lat, lng);
+    capturedGpsCoords = valid ? { lat: Number(lat), lng: Number(lng) } : { lat: null, lng: null };
+    window.capturedFarmerGps = { ...capturedGpsCoords };
+    const latInput = document.getElementById("capturedLat");
+    const lngInput = document.getElementById("capturedLng");
+    if (latInput) latInput.value = valid ? String(Number(lat)) : "";
+    if (lngInput) lngInput.value = valid ? String(Number(lng)) : "";
+
+    ["gpsStatusBadge", "aiGpsStatusBadge"].forEach(id => {
+      const badge = document.getElementById(id);
+      if (!badge) return;
+      if (valid) {
+        badge.style.color = "var(--green)";
+        badge.textContent = `✓ GPS locked: ${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}`;
+      } else {
+        badge.style.color = "#b91c1c";
+        badge.textContent = "GPS coordinates not captured. Click 📍 GPS to allow location access before publishing.";
+      }
+    });
+  }
+
+  // Browser Geolocation (Mandatory for publishing — fresh device GPS only)
   gpsBtn?.addEventListener("click", () => {
-    if (!navigator.geolocation) {
-      showToast("Geolocation is not supported by your browser.", "error");
-      return;
-    }
-    showToast("Detecting GPS coordinates...", "info");
-    navigator.geolocation.getCurrentPosition(
-      pos => {
-        locationInput.value = `GPS: ${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)}`;
-        showToast("Location locked from GPS!", "success");
+    gpsBtn.disabled = true;
+    gpsBtn.textContent = "Detecting...";
+    showToast("Detecting real GPS coordinates...", "info");
+    requestCurrentDeviceGps(
+      async pos => {
+        const lat = Number(pos.coords.latitude);
+        const lng = Number(pos.coords.longitude);
+        gpsBtn.disabled = false;
+        gpsBtn.textContent = "📍 GPS";
+        if (!isValidGpsCoordPair(lat, lng)) {
+          setCapturedGps(null, null);
+          showToast("Device returned invalid GPS coordinates. Click 📍 GPS to retry.", "error");
+          return;
+        }
+        setCapturedGps(lat, lng);
+        if (locationInput) {
+          locationInput.value = `GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+        }
+        showToast("Location locked from device GPS!", "success");
+
+        const placeName = await reverseGeocodePlaceName(lat, lng);
+        if (placeName && isValidGpsCoordPair(capturedGpsCoords.lat, capturedGpsCoords.lng)) {
+          const displayVal = formatPlaceAndCoords(placeName, lat, lng);
+          if (locationInput) locationInput.value = displayVal;
+          const badge = document.getElementById("gpsStatusBadge");
+          if (badge) {
+            badge.style.color = "var(--green)";
+            badge.textContent = `✓ GPS locked: ${placeName} | Lat: ${lat.toFixed(5)}, Lng: ${lng.toFixed(5)}`;
+          }
+          showToast(`Location locked: ${placeName}`, "success");
+        }
       },
-      () => {
-        locationInput.value = "Mandya, Karnataka";
-        showToast("GPS timeout, defaulted to Mandya.", "info");
+      err => {
+        setCapturedGps(null, null);
+        const msg = err?.code === 1
+          ? (err?.message || "GPS permission denied. Allow location access in browser settings and click 📍 GPS to retry.")
+          : (err?.message || "Unable to detect device GPS location. Check location services and click 📍 GPS to retry.");
+        const badge = document.getElementById("gpsStatusBadge");
+        if (badge) {
+          badge.style.color = "#b91c1c";
+          badge.textContent = `❌ ${msg}`;
+        }
+        showToast(msg, "error");
+        gpsBtn.disabled = false;
+        gpsBtn.textContent = "📍 GPS";
       }
     );
   });
 
-  // CNN Image Assessment Simulator
-  testAiBtn?.addEventListener("click", () => {
-    if (!ensureRoleAccess("generator", "AI Quality Verification")) return;
-    let wasteType = document.getElementById("wasteType")?.value;
-    const wasteTypeSelect = document.getElementById("wasteType");
+  // Real Backend AI Image Assessment (no random/dummy moisture)
+  testAiBtn?.addEventListener("click", async () => {
+    if (typeof ensureRoleAccess === "function" && !ensureRoleAccess("generator", "AI Quality Verification")) return;
+    const wasteType = document.getElementById("wasteType")?.value;
+    const photo = (activePhotoData || document.getElementById("finalPhotoData")?.value || document.getElementById("imageUrl")?.value || "").trim();
 
-    // If user hasn't selected a waste type yet, auto-assign Paddy Straw so testing never blocks!
-    if (!wasteType) {
-      if (wasteTypeSelect) {
-        wasteTypeSelect.value = "Paddy Straw";
-        wasteType = "Paddy Straw";
-        showToast("Residue type auto-set to Paddy Straw for AI verification", "info");
-        wasteTypeSelect.style.borderColor = "var(--green)";
-        wasteTypeSelect.style.boxShadow = "0 0 0 3px rgba(43, 119, 74, 0.2)";
-        setTimeout(() => {
-          wasteTypeSelect.style.borderColor = "";
-          wasteTypeSelect.style.boxShadow = "";
-        }, 2000);
-      }
+    if (!photo) {
+      showToast("Please upload or capture a batch photo first for real moisture & quality analysis.", "error");
+      return;
     }
 
     testAiBtn.disabled = true;
-    testAiBtn.textContent = activePhotoData ? "Analyzing uploaded batch photo via CNN..." : `Analyzing ${wasteType} Fiber via CNN...`;
+    testAiBtn.textContent = "Analyzing uploaded batch photo via AI service...";
     if (aiProgressBar) aiProgressBar.style.width = "40%";
 
-    setTimeout(() => {
+    try {
+      const resp = await fetch(`${window.getAgriCycleApiBase()}/api/waste-analysis/analyze-image`, {
+        method: "POST",
+        headers: getJsonAuthHeaders(),
+        body: JSON.stringify({
+          imageBase64: photo.startsWith("data:") ? photo : "",
+          imageUrl: photo.startsWith("data:") ? "" : photo
+        })
+      });
+
       if (aiProgressBar) aiProgressBar.style.width = "85%";
-    }, 500);
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok || !body?.success || !body?.analysis) {
+        throw new Error(body?.message || "AI analysis failed.");
+      }
 
-    setTimeout(() => {
-      if (aiProgressBar) aiProgressBar.style.width = "100%";
-      testAiBtn.disabled = false;
-      testAiBtn.textContent = "✓ Analysis Complete";
-
-      const sampleMoist = Math.floor(Math.random() * 8) + 10; // 10% - 18%
-      const sampleConf = (94.0 + Math.random() * 5).toFixed(1);
+      const analysis = body.analysis;
+      const vq = analysis.visual_quality || {};
+      const prelim = vq.preliminary_grade || "Pending";
+      const mappedGrade = prelim === "A" ? "Grade A (High)" : prelim === "B" ? "Grade B (Medium)" : prelim === "C" ? "Grade C (Low)" : "Pending Assessment";
+      const detectedMoist = analysis.moisture_percentage ?? analysis.estimated_moisture ?? analysis.visual_observations?.moisture_percentage ?? null;
+      const numericMoist = detectedMoist !== null && detectedMoist !== undefined && Number.isFinite(Number(detectedMoist))
+        ? Number(detectedMoist)
+        : null;
+      const confPct = Number(((analysis.identification_confidence || vq.confidence || 0) * 100).toFixed(1));
 
       aiVerifiedResult = {
-        verified: true,
-        grade: "Grade A (High Purity)",
-        moisture: sampleMoist,
-        confidence: Number(sampleConf)
+        verified: prelim === "A" || prelim === "B" || prelim === "C",
+        grade: mappedGrade,
+        moisture: numericMoist,
+        confidence: confPct
       };
 
+      if (aiProgressBar) aiProgressBar.style.width = "100%";
       if (aiGradeText) aiGradeText.textContent = aiVerifiedResult.grade;
-      if (aiMoistureText) aiMoistureText.textContent = `${aiVerifiedResult.moisture}% (Optimal)`;
-      if (aiConfidenceText) aiConfidenceText.textContent = `${aiVerifiedResult.confidence}%`;
+      if (aiMoistureText) {
+        aiMoistureText.textContent = numericMoist !== null
+          ? `${numericMoist}% (AI Detected)`
+          : "Not detected from image (use AI Quality Assessment to enter measured moisture)";
+      }
+      if (aiConfidenceText) aiConfidenceText.textContent = confPct > 0 ? `${confPct}%` : "N/A";
       if (aiResultPanel) aiResultPanel.classList.remove("hidden");
-
-      showToast(`AI Verification Complete: ${wasteType} Grade A certified!`, "success");
-    }, 1200);
+      testAiBtn.textContent = "✓ Analysis Complete";
+      showToast(`AI Analysis complete (${analysis.analysis_source || "Backend AI"})`, "success");
+    } catch (err) {
+      if (aiProgressBar) aiProgressBar.style.width = "0%";
+      testAiBtn.textContent = "Run AI Verification";
+      aiVerifiedResult = { verified: false, grade: "Pending Assessment", moisture: null, confidence: 0 };
+      showToast(err?.message || "AI service unavailable. Moisture was not estimated.", "error");
+    } finally {
+      testAiBtn.disabled = false;
+    }
   });
 
   form.addEventListener("submit", async e => {
@@ -2375,12 +2710,26 @@ function initListWasteForm() {
       return;
     }
 
-    // Determine district coordinates
-    let lat = 12.5242, lng = 76.8958;
-    if (loc.includes("Udupi")) { lat = 13.3409; lng = 74.7421; }
-    else if (loc.includes("Belagavi")) { lat = 15.8497; lng = 74.4977; }
-    else if (loc.includes("Sirsi")) { lat = 14.6195; lng = 74.8354; }
-    else if (loc.includes("Karwar")) { lat = 14.8136; lng = 74.1298; }
+    let districtVal = districtSelect?.value || "";
+    if (districtVal === "Other") {
+      const manDist = customDistrictInput?.value.trim();
+      const manPlace = customPlaceInput?.value.trim();
+      if (!manDist || !manPlace) {
+        showToast("Please enter both your manual district and place name.", "error");
+        return;
+      }
+      districtVal = `${manPlace}, ${manDist}`;
+    }
+
+    const latVal = document.getElementById("capturedLat")?.value ?? capturedGpsCoords.lat;
+    const lngVal = document.getElementById("capturedLng")?.value ?? capturedGpsCoords.lng;
+    if (!isValidGpsCoordPair(latVal, lngVal)) {
+      showToast("GPS coordinates are required! Please click the 📍 GPS button to capture your device location before publishing.", "error");
+      gpsBtn?.focus();
+      return;
+    }
+    const lat = Number(latVal);
+    const lng = Number(lngVal);
 
     let newListing = {
       id: `lst_00${listings.length + 1}`,
@@ -2418,7 +2767,7 @@ function initListWasteForm() {
             qualityGrade: aiVerifiedResult.grade,
             moisturePercentage: aiVerifiedResult.moisture,
             images: image ? [image] : [],
-            location: { coordinates: [lng, lat], address: loc, city: loc }
+            location: { coordinates: [lng, lat], address: loc, city: districtVal || loc }
           })
         });
         const data = await res.json().catch(() => ({}));
@@ -2438,6 +2787,7 @@ function initListWasteForm() {
     saveData("agricycle_listings", listings);
 
     form.reset();
+    setCapturedGps(null, null);
     if (typeof removePhoto === "function") removePhoto();
     showToast("Listing published to AgriCycle marketplace!", "success");
 
@@ -2488,23 +2838,49 @@ function initListWasteForm() {
     }
   };
 
-  // 3. Farmer GPS locator
+  // 3. Farmer GPS locator (Mandatory for AI listing publish)
   window.grabGpsForFarmer = function() {
-    if (!navigator.geolocation) {
-      showToast("Geolocation is not supported by your browser.", "error");
-      return;
-    }
-    showToast("Detecting GPS coordinates...", "info");
-    navigator.geolocation.getCurrentPosition(
-      pos => {
+    showToast("Detecting real GPS coordinates...", "info");
+    requestCurrentDeviceGps(
+      async pos => {
+        const lat = Number(pos.coords.latitude);
+        const lng = Number(pos.coords.longitude);
+        if (!isValidGpsCoordPair(lat, lng)) {
+          setCapturedGps(null, null, "aiGpsStatusBadge");
+          showToast("Invalid GPS coordinates received. Click 📍 GPS to retry.", "error");
+          return;
+        }
+        setCapturedGps(lat, lng, "aiGpsStatusBadge");
         const loc = document.getElementById("farmerLocationInput");
-        if (loc) loc.value = `Mandya (${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)})`;
-        showToast("Location locked from GPS!", "success");
+        if (loc) {
+          loc.value = `GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+        }
+        showToast("Location locked from device GPS!", "success");
+
+        const placeName = await reverseGeocodePlaceName(lat, lng);
+        if (placeName && isValidGpsCoordPair(window.capturedFarmerGps?.lat, window.capturedFarmerGps?.lng)) {
+          if (loc) {
+            loc.value = formatPlaceAndCoords(placeName, lat, lng);
+          }
+          const badge = document.getElementById("aiGpsStatusBadge");
+          if (badge) {
+            badge.style.color = "var(--green)";
+            badge.textContent = `✓ GPS locked: ${placeName} | Lat: ${lat.toFixed(5)}, Lng: ${lng.toFixed(5)}`;
+          }
+          showToast(`Location locked: ${placeName}`, "success");
+        }
       },
-      () => {
-        const loc = document.getElementById("farmerLocationInput");
-        if (loc && !loc.value) loc.value = "Mandya, Karnataka";
-        showToast("Defaulted to Mandya, Karnataka.", "info");
+      err => {
+        setCapturedGps(null, null, "aiGpsStatusBadge");
+        const msg = err?.code === 1
+          ? (err?.message || "GPS permission denied. Please allow location access and click 📍 GPS to retry.")
+          : (err?.message || "Unable to capture GPS location. Enable device location services and click 📍 GPS to retry.");
+        const badge = document.getElementById("aiGpsStatusBadge");
+        if (badge) {
+          badge.style.color = "#b91c1c";
+          badge.textContent = `❌ ${msg}`;
+        }
+        showToast(msg, "error");
       }
     );
   };
@@ -2657,6 +3033,64 @@ function initListWasteForm() {
     }, 600);
   };
 
+  function normalizeBackendAnalysisReport(payload, fallbackInputs) {
+    const r = payload?.report || payload?.data || {};
+    const a = payload?.assessment || {};
+    const sb = r.score_breakdown || a.score_breakdown || {};
+    const val = r.valuation || a.valuation || {};
+    const rawGrade = r.preliminary_grade || a.grade_code || String(r.final_grade || a.quality_grade || "");
+    const gradeMatch = rawGrade.match(/\b([ABC])\b/i);
+    const gradeCode = gradeMatch ? gradeMatch[1].toUpperCase() : "B";
+    const qtyVal = Number(r.farmer_details?.quantity_kg ?? fallbackInputs.quantityKg ?? 0);
+    const pricePerKg = Number(val.estimated_price_per_kg ?? 0);
+    const totalPrice = Number(val.estimated_total_value ?? (pricePerKg * qtyVal));
+    const moistScoreRaw = sb.moisture_assessment?.score;
+    const moistureScore = moistScoreRaw !== null && moistScoreRaw !== undefined && Number.isFinite(Number(moistScoreRaw))
+      ? Number(moistScoreRaw)
+      : null;
+
+    return {
+      _id: r._id || r.id,
+      id: r._id || r.id,
+      wasteCategory: r.farmer_selected_waste_type || r.detected_waste_type || a.waste_type || fallbackInputs.wasteCategory,
+      quantityKg: qtyVal,
+      qualityGrade: gradeCode,
+      qualityScore: Number(r.quality_score ?? a.quality_score ?? 0),
+      completenessPercentage: Number(r.assessment_completeness ?? a.assessment_completeness ?? (moistureScore === null ? 80 : 100)),
+      rulesVersion: r.grading_rules_version || a.grading_rules_version || "1.0.0-provisional",
+      createdAt: r.createdAt || new Date().toISOString(),
+      scoreBreakdown: {
+        visualScore: Number(sb.visual_condition?.score ?? 0),
+        damageScore: Number(sb.damage_assessment?.score ?? 0),
+        contaminationScore: Number(sb.contamination_assessment?.score ?? 0),
+        moistureScore,
+      },
+      recommendations: (Array.isArray(r.recommendations) && r.recommendations.length ? r.recommendations : (a.recommendations || [])).map((rec, idx) => ({
+        application: rec.application || "Industrial Biomass Use",
+        priority: rec.priority || (idx === 0 ? "High" : "Medium"),
+        description: rec.description || rec.suitability_explanation || "",
+        suitable: rec.suitable !== undefined ? Boolean(rec.suitable) : gradeCode !== "C",
+      })),
+      valuation: {
+        estimatedPricePerKg: pricePerKg,
+        estimatedTotalPrice: totalPrice,
+        valuationBasis: val.pricing_basis || `Calculated for Grade ${gradeCode}`,
+        confidenceLevel: moistureScore === null ? "Medium" : "High",
+      },
+      farmerInputs: {
+        quantityKg: qtyVal,
+        moisturePercentage: r.farmer_details?.moisture_percentage ?? fallbackInputs.moisturePercentage ?? null,
+        moistureUnknown: fallbackInputs.moistureUnknown,
+        storageCondition: r.farmer_details?.storage_condition || fallbackInputs.storageCondition,
+        harvestDate: r.farmer_details?.harvest_date || fallbackInputs.harvestDate,
+        location: r.farmer_details?.location || fallbackInputs.location,
+        notes: r.farmer_details?.additional_description || fallbackInputs.notes,
+        isDried: r.farmer_details?.is_dried ?? fallbackInputs.isDried,
+      },
+      imageUrl: r.image_url || fallbackInputs.imageUrl,
+    };
+  }
+
   // 5. Submit Final Quality Assessment
   window.submitFinalQualityAssessment = async function() {
     if (!ensureRoleAccess("generator", "AI Quality Assessment & Valuation")) return;
@@ -2667,13 +3101,19 @@ function initListWasteForm() {
     const moisture = isUnknown || !moistureRaw ? null : Number(moistureRaw);
     const storage = document.getElementById("farmerStorageSelect")?.value || "Covered storage";
     const harvestDate = document.getElementById("farmerHarvestDateInput")?.value || new Date().toISOString().split("T")[0];
-    const location = document.getElementById("farmerLocationInput")?.value?.trim() || "Mandya, Karnataka";
+    const location = document.getElementById("farmerLocationInput")?.value?.trim() || "";
     const notes = document.getElementById("farmerNotesInput")?.value?.trim() || "";
     const isDried = document.getElementById("farmerDriedCheckbox")?.checked ?? true;
 
     if (!qty || qty <= 0) {
       showToast("Please enter a valid residue quantity (kg).", "error");
       document.getElementById("farmerQtyInput")?.focus();
+      return;
+    }
+
+    if (!isUnknown && (moisture === null || !Number.isFinite(moisture) || moisture < 0 || moisture > 100)) {
+      showToast("Please enter a valid moisture percentage (0–100) or check 'Moisture Unknown'.", "error");
+      document.getElementById("farmerMoistureInput")?.focus();
       return;
     }
 
@@ -2684,16 +3124,17 @@ function initListWasteForm() {
     }
 
     const calcBtn = document.getElementById("btnCalculateReport");
+    const defaultBtnText = "🔬 Calculate Quality Grade & Market Valuation ➔";
     if (calcBtn) {
       calcBtn.disabled = true;
       calcBtn.textContent = "Calculating certified grading...";
     }
 
     const previewImg = document.getElementById("previewImageEl");
-    const photoToUse = window.activePhotoData || (previewImg && previewImg.src && !previewImg.src.endsWith("#") ? previewImg.src : "https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=700&q=80");
+    const photoToUse = window.activePhotoData || (previewImg && previewImg.src && !previewImg.src.endsWith("#") ? previewImg.src : "");
 
     const visualObs = window.currentVisionObservations?.visualObservations || {
-      colour: document.getElementById("obsColorText")?.textContent || "Light golden",
+      colour: document.getElementById("obsColorText")?.textContent || "Golden yellow",
       visibleCondition: document.getElementById("obsConditionText")?.textContent || "Good",
       visibleDamage: document.getElementById("obsDamageText")?.textContent || "Low",
       visibleContamination: document.getElementById("obsContaminationText")?.textContent || "Low",
@@ -2707,62 +3148,89 @@ function initListWasteForm() {
       confidence: 0.90
     };
 
+    const fallbackInputs = {
+      wasteCategory: category,
+      quantityKg: qty,
+      moisturePercentage: moisture,
+      moistureUnknown: isUnknown,
+      storageCondition: storage,
+      harvestDate,
+      location,
+      notes,
+      isDried,
+      visualObservations: visualObs,
+      visualQuality: visualQual,
+      imageUrl: photoToUse
+    };
+
     let report = null;
+    const token = window.getValidAgriCycleToken?.();
 
     try {
-      const resp = await fetch(`${window.getAgriCycleApiBase()}/api/waste-analysis/assess`, {
-        method: "POST",
-        headers: getJsonAuthHeaders(),
-        body: JSON.stringify({
-          wasteCategory: category,
-          quantityKg: qty,
-          moisturePercentage: moisture,
-          moistureUnknown: isUnknown,
-          storageCondition: storage,
-          harvestDate,
-          location,
-          notes,
-          isDried,
-          visualObservations: visualObs,
-          visualQuality: visualQual,
-          imageUrl: photoToUse
-        })
-      });
+      if (token) {
+        const resp = await fetch(`${window.getAgriCycleApiBase()}/api/waste-analysis/assess`, {
+          method: "POST",
+          headers: getJsonAuthHeaders(),
+          signal: AbortSignal.timeout(10000),
+          body: JSON.stringify({
+            wasteType: category,
+            farmerSelectedWasteType: category,
+            wasteCategory: category,
+            quantityKg: qty,
+            moisturePercentage: moisture,
+            moistureUnknown: isUnknown,
+            storageCondition: storage,
+            harvestDate,
+            location,
+            additionalDescription: notes,
+            isDried,
+            visualObservations: visualObs,
+            visualQuality: visualQual,
+            imageUrl: photoToUse
+          })
+        });
 
-      if (resp.ok) {
-        const body = await resp.json();
-        if (body.success && body.data) {
-          report = body.data;
+        const body = await resp.json().catch(() => ({}));
+        if (!resp.ok || !body?.success) {
+          throw new Error(body?.message || `Grading calculation failed (HTTP ${resp.status}).`);
         }
+        report = normalizeBackendAnalysisReport(body, fallbackInputs);
+      } else {
+        report = evaluateDeterministicQualityReport(fallbackInputs);
       }
+
+      if (!report || !report.qualityGrade || !Number.isFinite(Number(report.qualityScore))) {
+        throw new Error("Grading calculation returned incomplete results.");
+      }
+
+      if (calcBtn) {
+        calcBtn.textContent = "✓ Report Generated";
+      }
+      window.currentAnalysisResult = report;
+      renderFinalReportBox(report);
     } catch (err) {
-      console.warn("Backend quality assessment failed, using deterministic local engine:", err);
+      // Only fall back to deterministic local engine on network/offline failure, never on server 4xx validation error
+      const isNetworkErr = err?.name === "TypeError" || err?.name === "TimeoutError" || err?.name === "AbortError";
+      if (isNetworkErr && !token) {
+        report = evaluateDeterministicQualityReport(fallbackInputs);
+        window.currentAnalysisResult = report;
+        renderFinalReportBox(report);
+      } else if (isNetworkErr) {
+        console.warn("Backend quality assessment unreachable, using deterministic local calculation:", err);
+        report = evaluateDeterministicQualityReport(fallbackInputs);
+        if (calcBtn) calcBtn.textContent = "✓ Report Generated (Offline)";
+        window.currentAnalysisResult = report;
+        renderFinalReportBox(report);
+      } else {
+        console.error("Quality grading error:", err);
+        if (calcBtn) calcBtn.textContent = defaultBtnText;
+        showToast(err?.message || "Failed to calculate quality grade. Please check your inputs and try again.", "error");
+      }
+    } finally {
+      if (calcBtn) {
+        calcBtn.disabled = false;
+      }
     }
-
-    if (!report) {
-      report = evaluateDeterministicQualityReport({
-        wasteCategory: category,
-        quantityKg: qty,
-        moisturePercentage: moisture,
-        moistureUnknown: isUnknown,
-        storageCondition: storage,
-        harvestDate,
-        location,
-        notes,
-        isDried,
-        visualObservations: visualObs,
-        visualQuality: visualQual,
-        imageUrl: photoToUse
-      });
-    }
-
-    if (calcBtn) {
-      calcBtn.disabled = false;
-      calcBtn.textContent = "✓ Report Generated";
-    }
-
-    window.currentAnalysisResult = report;
-    renderFinalReportBox(report);
   };
 
   // 6. Render Final Report Box
@@ -2871,13 +3339,22 @@ function initListWasteForm() {
       return;
     }
 
+    const latVal = document.getElementById("capturedLat")?.value ?? window.capturedFarmerGps?.lat;
+    const lngVal = document.getElementById("capturedLng")?.value ?? window.capturedFarmerGps?.lng;
+    if (!isValidGpsCoordPair(latVal, lngVal)) {
+      showToast("GPS coordinates are required! Please click 📍 GPS in Step 4 to capture your real location before publishing.", "error");
+      return;
+    }
+    const lat = Number(latVal);
+    const lng = Number(lngVal);
+
     const btn = document.getElementById("btnPublishListing");
     if (btn) {
       btn.disabled = true;
       btn.textContent = "Publishing to Marketplace...";
     }
 
-    const newListing = {
+    let newListing = {
       id: `lst_ai_${Date.now()}`,
       name: report.wasteCategory,
       cropCategory: report.wasteCategory,
@@ -2885,12 +3362,12 @@ function initListWasteForm() {
       availableQuantity: report.farmerInputs?.quantityKg || report.quantityKg,
       location: report.farmerInputs?.location || report.location,
       state: "Karnataka",
-      lat: 12.5242,
-      lng: 76.8958,
+      lat,
+      lng,
       type: "Sell",
       price: report.valuation.estimatedPricePerKg,
-      farmerName: currentUser.name || "Thanush Kunder",
-      farmerContact: currentUser.phone || "+91 7795117065",
+      farmerName: currentUser.name || "AgriCycle Farmer",
+      farmerContact: currentUser.phone || "+91 98765 43210",
       emoji: getCategoryEmoji(report.wasteCategory),
       image: report.imageUrl || window.activePhotoData || "https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=700&q=80",
       verified: true,
@@ -2900,14 +3377,32 @@ function initListWasteForm() {
     };
 
     if (report._id || report.id) {
-      fetch(`${window.getAgriCycleApiBase()}/api/waste-analysis/${report._id || report.id}/publish-listing`, {
-        method: "POST",
-        headers: getJsonAuthHeaders(),
-        body: JSON.stringify({
-          pricePerKg: report.valuation.estimatedPricePerKg,
-          type: "Sell"
-        })
-      }).catch(() => {});
+      try {
+        const res = await fetch(`${window.getAgriCycleApiBase()}/api/waste-analysis/${report._id || report.id}/publish-listing`, {
+          method: "POST",
+          headers: getJsonAuthHeaders(),
+          body: JSON.stringify({
+            pricePerKg: report.valuation.estimatedPricePerKg,
+            type: "Sell",
+            location: {
+              coordinates: [lng, lat],
+              address: report.farmerInputs?.location || report.location || "GPS Verified Location",
+            }
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = "🚀 Publish Verified Listing to Marketplace ↗";
+          }
+          showToast(data.message || "Could not publish listing to backend.", "error");
+          return;
+        }
+        if (data?.data) {
+          newListing = normalizeBackendListing(data.data);
+        }
+      } catch (_) {}
     }
 
     listings.unshift(newListing);
@@ -4883,9 +5378,23 @@ function initGlobalEnhancements() {
   document.documentElement.removeAttribute("data-simple");
   localStorage.removeItem("agricycle_simple_mode");
 
-  // Inject Notifications Bell into topbar-actions (interior pages)
+  // Inject Notifications Bell & Language Selector into topbar-actions
   const actionsBar = document.querySelector(".topbar .topbar-actions");
   const optionsWrapper = document.getElementById("optionsWrapper");
+  if (actionsBar && !document.getElementById("globalLangSelect")) {
+    const langSelect = document.createElement("select");
+    langSelect.id = "globalLangSelect";
+    langSelect.setAttribute("aria-label", "Select Language");
+    langSelect.style.cssText = "padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font-size:12px;font-weight:700;cursor:pointer";
+    langSelect.innerHTML = `
+      <option value="en">🌐 English</option>
+      <option value="kn">🌐 ಕನ್ನಡ</option>
+      <option value="hi">🌐 हिंदी</option>
+    `;
+    langSelect.value = localStorage.getItem("agricycle_lang") || "en";
+    if (optionsWrapper) actionsBar.insertBefore(langSelect, optionsWrapper);
+    else actionsBar.appendChild(langSelect);
+  }
   if (actionsBar && optionsWrapper && !document.getElementById("notifWrapper")) {
     const pendingReqs = (requests || []).filter(r => r.status === "pending");
     const msgReqs = (requests || []).filter(r => Array.isArray(r.messages) && r.messages.length > 0);
@@ -4955,6 +5464,8 @@ function initGlobalEnhancements() {
       const nextLang = langs[(idx + 1) % langs.length];
       localStorage.setItem("agricycle_lang", nextLang);
       langBtn.querySelector("span:last-child").textContent = langLabels[nextLang];
+      const sel = document.getElementById("globalLangSelect");
+      if (sel) sel.value = nextLang;
       applyUiLanguage(nextLang);
     };
     optionsMenu.insertBefore(langBtn, divider);
@@ -4972,23 +5483,138 @@ function initGlobalEnhancements() {
     optionsMenu.insertBefore(contactBtn, divider);
   }
 
+  // Wire #globalLangSelect (on both interior pages and login/index)
+  const globalLangSelect = document.getElementById("globalLangSelect");
+  if (globalLangSelect) {
+    globalLangSelect.value = localStorage.getItem("agricycle_lang") || "en";
+    globalLangSelect.addEventListener("change", () => {
+      const nextLang = globalLangSelect.value || "en";
+      localStorage.setItem("agricycle_lang", nextLang);
+      applyUiLanguage(nextLang);
+    });
+  }
+
+  const I18N_PHRASES = {
+    kn: {
+      "Overview": "ಮುಖಪುಟ",
+      "Home": "ಮುಖಪುಟ",
+      "Browse & Map": "ಮಾರುಕಟ್ಟೆ ಮತ್ತು ನಕ್ಷೆ",
+      "List Waste": "ತ್ಯಾಜ್ಯ ಸೇರಿಸಿ",
+      "+ List Waste": "+ ತ್ಯಾಜ್ಯ ಸೇರಿಸಿ",
+      "Requests": "ವಿನಂತಿಗಳು",
+      "Dashboard": "ಡ್ಯಾಶ್‌ಬೋರ್ಡ್",
+      "Impact": "ಪರಿಣಾಮ",
+      "Contact": "ಸಂಪರ್ಕ",
+      "Contact & Support": "ಸಂಪರ್ಕ ಮತ್ತು ಸಹಾಯ",
+      "Sign Out": "ಸೈನ್ ಔಟ್",
+      "Sign In ↗": "ಸೈನ್ ಇನ್ ↗",
+      "Explore Platform as Guest ↗": "ಅತಿಥಿಯಾಗಿ ನೋಡಿ ↗",
+      "My Dashboard": "ನನ್ನ ಡ್ಯಾಶ್‌ಬೋರ್ಡ್",
+      "My Requests": "ನನ್ನ ವಿನಂತಿಗಳು",
+      "Edit Profile": "ಪ್ರೊಫೈಲ್ ಸಂಪಾದಿಸಿ",
+      "Dark Theme": "ಡಾರ್ಕ್ ಥೀಮ್",
+      "Save Profile Changes": "ಬದಲಾವಣೆಗಳನ್ನು ಉಳಿಸಿ",
+      "Publish Standard Residue Listing ↗": "ತ್ಯಾಜ್ಯ ಪಟ್ಟಿಯನ್ನು ಪ್ರಕಟಿಸಿ ↗",
+      "Send Support Request ↗": "ಸಹಾಯ ವಿನಂತಿ ಕಳುಹಿಸಿ ↗",
+      "📍 GPS": "📍 ಜಿಪಿಎಸ್",
+      "📍 My GPS": "📍 ನನ್ನ ಜಿಪಿಎಸ್",
+      "Request Material ↗": "ಸಾಮಗ್ರಿ ವಿನಂತಿಸಿ ↗",
+      "Distance unavailable": "ದೂರ ಲಭ್ಯವಿಲ್ಲ",
+      "Make every harvest count twice.": "ಪ್ರತಿ ಬೆಳೆಯೂ ಎರಡು ಪಟ್ಟು ಮೌಲ್ಯ ಪಡೆಯಲಿ.",
+      "Contact & Support.": "ಸಂಪರ್ಕ ಮತ್ತು ಸಹಾಯ.",
+      "AgriCycle Admin Console.": "ಅಗ್ರಿಸೈಕಲ್ ನಿರ್ವಾಹಕ ಕನ್ಸೋಲ್.",
+      "Profile updated successfully!": "ಪ್ರೊಫೈಲ್ ಯಶಸ್ವಿಯಾಗಿ ನವೀಕರಿಸಲಾಗಿದೆ!",
+      "Location locked from device GPS!": "ಸಾಧನದ ಜಿಪಿಎಸ್ ಸ್ಥಳ ಲಾಕ್ ಆಗಿದೆ!",
+      "Listing published to AgriCycle marketplace!": "ಅಗ್ರಿಸೈಕಲ್ ಮಾರುಕಟ್ಟೆಯಲ್ಲಿ ಪಟ್ಟಿ ಪ್ರಕಟಿಸಲಾಗಿದೆ!"
+    },
+    hi: {
+      "Overview": "अवलोकन",
+      "Home": "होम",
+      "Browse & Map": "बाज़ार और मानचित्र",
+      "List Waste": "कचरा सूचीबद्ध करें",
+      "+ List Waste": "+ कचरा जोड़ें",
+      "Requests": "अनुरोध",
+      "Dashboard": "डैशबोर्ड",
+      "Impact": "प्रभाव",
+      "Contact": "संपर्क",
+      "Contact & Support": "संपर्क और सहायता",
+      "Sign Out": "साइन आउट",
+      "Sign In ↗": "साइन इन ↗",
+      "Explore Platform as Guest ↗": "अतिथि के रूप में देखें ↗",
+      "My Dashboard": "मेरा डैशबोर्ड",
+      "My Requests": "मेरे अनुरोध",
+      "Edit Profile": "प्रोफ़ाइल संपादित करें",
+      "Dark Theme": "डार्क थीम",
+      "Save Profile Changes": "बदलाव सहेजें",
+      "Publish Standard Residue Listing ↗": "अवशेष लिस्टिंग प्रकाशित करें ↗",
+      "Send Support Request ↗": "सहायता अनुरोध भेजें ↗",
+      "📍 GPS": "📍 जीपीएस",
+      "📍 My GPS": "📍 मेरा जीपीएस",
+      "Request Material ↗": "सामग्री का अनुरोध करें ↗",
+      "Distance unavailable": "दूरी उपलब्ध नहीं",
+      "Make every harvest count twice.": "हर फसल को दोगुना उपयोगी बनाएं।",
+      "Contact & Support.": "संपर्क और सहायता।",
+      "AgriCycle Admin Console.": "एग्रीसाइकिल एडमिन कंसोल।",
+      "Profile updated successfully!": "प्रोफ़ाइल सफलतापूर्वक अपडेट हो गई!",
+      "Location locked from device GPS!": "डिवाइस जीपीएस स्थान लॉक हो गया!",
+      "Listing published to AgriCycle marketplace!": "एग्रीसाइकिल मार्केटप्लेस पर लिस्टिंग प्रकाशित!"
+    }
+  };
+
+  window.translateAgriCycleMessage = function(msg) {
+    if (window.AgriCycleI18n && typeof window.AgriCycleI18n.translateText === "function") {
+      return window.AgriCycleI18n.translateText(msg);
+    }
+    const lang = localStorage.getItem("agricycle_lang") || "en";
+    const map = I18N_PHRASES[lang];
+    if (!map) return msg;
+    return map[String(msg || "").trim()] || msg;
+  };
+
   function applyUiLanguage(lang) {
-    const dict = {
-      en: { overview: "Overview", browse: "Browse & Map", list: "List Waste", requests: "Requests", dashboard: "Dashboard", impact: "Impact" },
-      kn: { overview: "ಮುಖಪುಟ", browse: "ಮಾರುಕಟ್ಟೆ", list: "ತ್ಯಾಜ್ಯ ಸೇರಿಸಿ", requests: "ವಿನಂತಿಗಳು", dashboard: "ಡ್ಯಾಶ್‌ಬೋರ್ಡ್", impact: "ಪರಿಣಾಮ" },
-      hi: { overview: "अवलोकन", browse: "बाज़ार", list: "कचरा सूची", requests: "अनुरोध", dashboard: "डैशबोर्ड", impact: "प्रभाव" }
+    if (window.AgriCycleI18n && typeof window.AgriCycleI18n.setLang === "function") {
+      window.AgriCycleI18n.setLang(lang);
+      return;
+    }
+    const navDict = {
+      en: { overview: "Overview", home: "Home", browse: "Browse & Map", list: "List Waste", requests: "Requests", dashboard: "Dashboard", impact: "Impact", contact: "Contact" },
+      kn: { overview: "ಮುಖಪುಟ", home: "ಮುಖಪುಟ", browse: "ಮಾರುಕಟ್ಟೆ", list: "ತ್ಯಾಜ್ಯ ಸೇರಿಸಿ", requests: "ವಿನಂತಿಗಳು", dashboard: "ಡ್ಯಾಶ್‌ಬೋರ್ಡ್", impact: "ಪರಿಣಾಮ", contact: "ಸಂಪರ್ಕ" },
+      hi: { overview: "अवलोकन", home: "होम", browse: "बाज़ार", list: "कचरा सूची", requests: "अनुरोध", dashboard: "डैशबोर्ड", impact: "प्रभाव", contact: "संपर्क" }
     };
-    const t = dict[lang] || dict.en;
+    const t = navDict[lang] || navDict.en;
+    document.documentElement.lang = lang;
+
     document.querySelectorAll(".topbar .nav a").forEach(a => {
       const href = a.getAttribute("href") || "";
-      if (href.includes("home.html")) a.textContent = t.overview;
+      if (href.includes("home.html")) a.textContent = a.textContent.trim() === "Home" ? t.home : t.overview;
       else if (href.includes("browse.html")) a.textContent = t.browse;
       else if (href.includes("list-waste.html")) a.textContent = t.list;
       else if (href.includes("requests.html")) a.textContent = t.requests;
       else if (href.includes("dashboard.html")) a.textContent = t.dashboard;
       else if (href.includes("impact.html")) a.textContent = t.impact;
+      else if (href.includes("contact.html")) a.textContent = t.contact;
+    });
+
+    const phraseMap = I18N_PHRASES[lang] || {};
+    const reverseEn = {};
+    Object.values(I18N_PHRASES).forEach(m => {
+      Object.entries(m).forEach(([enKey, trVal]) => {
+        reverseEn[trVal] = enKey;
+      });
+    });
+
+    document.querySelectorAll("button, a.btn, .options-link span:last-child, .page-hero h1, .form label, th").forEach(el => {
+      if (el.children.length > 0 && el.tagName !== "H1") return;
+      const raw = el.textContent.replace(/\s+/g, " ").trim();
+      const baseEn = reverseEn[raw] || raw;
+      if (lang === "en") {
+        if (reverseEn[raw]) el.textContent = reverseEn[raw];
+      } else if (phraseMap[baseEn]) {
+        el.textContent = phraseMap[baseEn];
+      }
     });
   }
+  window.applyUiLanguage = applyUiLanguage;
   const savedLang = localStorage.getItem("agricycle_lang");
   if (savedLang && savedLang !== "en") applyUiLanguage(savedLang);
 

@@ -194,32 +194,61 @@ export const assessAndSaveReport = async (req, res) => {
     const {
       imageUrl,
       wasteType,
+      wasteCategory,
       farmerSelectedWasteType,
       visualObservations,
       quantityKg,
       moisturePercentage,
+      moistureUnknown,
       storageCondition,
       harvestDate,
       location,
       additionalDescription,
+      notes,
       isDried,
     } = req.body;
 
     const finalImageUrl = imageUrl || '/uploads/default-waste.jpg';
 
-    const effectiveWasteType = (farmerSelectedWasteType || wasteType || 'Rice Straw').trim();
-    const qty = Number(quantityKg) || 100;
-    const moist = moisturePercentage !== undefined && moisturePercentage !== null && moisturePercentage !== ''
-      ? Number(moisturePercentage)
-      : null;
+    const effectiveWasteType = (farmerSelectedWasteType || wasteType || wasteCategory || 'Rice Straw').trim();
+    const qty = Number(quantityKg);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a valid residue quantity (kg) greater than 0',
+      });
+    }
+
+    const isMoistUnknown =
+      Boolean(moistureUnknown) ||
+      moisturePercentage === undefined ||
+      moisturePercentage === null ||
+      moisturePercentage === '';
+    const moist = isMoistUnknown ? null : Number(moisturePercentage);
+    if (moist !== null && (!Number.isFinite(moist) || moist < 0 || moist > 100)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Moisture percentage must be between 0 and 100',
+      });
+    }
+
+    const rawObs = visualObservations || {};
+    const normalizedVisualObs = {
+      colour: rawObs.colour || rawObs.color || 'Golden yellow',
+      visible_condition: rawObs.visible_condition || rawObs.visibleCondition || 'Good',
+      visible_damage: rawObs.visible_damage || rawObs.visibleDamage || 'Low',
+      visible_contamination: rawObs.visible_contamination || rawObs.visibleContamination || 'Low',
+      visible_deterioration: rawObs.visible_deterioration || rawObs.visibleDeterioration || 'Not detected',
+      fungal_growth: rawObs.fungal_growth || rawObs.fungalGrowth || 'Not visibly detected',
+    };
 
     const farmerDetailsPayload = {
       quantity_kg: qty,
       moisture_percentage: moist,
       storage_condition: storageCondition || 'Covered storage',
       harvest_date: harvestDate || new Date().toISOString().split('T')[0],
-      location: location || req.user?.location?.address || 'Mandya, Karnataka',
-      additional_description: additionalDescription || '',
+      location: location || req.user?.location?.address || 'Location not specified',
+      additional_description: additionalDescription || notes || '',
       is_dried: Boolean(isDried),
     };
 
@@ -232,17 +261,10 @@ export const assessAndSaveReport = async (req, res) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           waste_type: effectiveWasteType,
-          visual_observations: visualObservations || {
-            colour: 'Golden yellow',
-            visible_condition: 'Good',
-            visible_damage: 'Low',
-            visible_contamination: 'Low',
-            visible_deterioration: 'Not detected',
-            fungal_growth: 'Not visibly detected',
-          },
+          visual_observations: normalizedVisualObs,
           farmer_details: farmerDetailsPayload,
         }),
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(4000),
       });
 
       if (aiResponse.ok) {
@@ -252,26 +274,64 @@ export const assessAndSaveReport = async (req, res) => {
       console.warn('AI microservice assess-quality call failed, calculating with internal quality rules:', err.message);
     }
 
-    // Built-in rule engine fallback if microservice is offline
+    // Built-in deterministic rule engine fallback if microservice is offline
     if (!assessmentResult) {
-      const isOptimal = moist === null || moist <= 15.0;
-      const grade = isOptimal ? 'Grade A (High Quality)' : (moist <= 22.0 ? 'Grade B (Medium Quality)' : 'Grade C (Low Quality)');
-      const score = isOptimal ? 88 : (moist <= 22.0 ? 72 : 54);
-      const estPrice = isOptimal ? 2.50 : (moist <= 22.0 ? 1.80 : 1.00);
+      const condLower = normalizedVisualObs.visible_condition.toLowerCase();
+      const visualScore = condLower.includes('good') ? 30 : condLower.includes('fair') ? 20 : 10;
+
+      const dmgLower = normalizedVisualObs.visible_damage.toLowerCase();
+      const damageScore = dmgLower.includes('low') ? 25 : dmgLower.includes('medium') ? 15 : 5;
+
+      const contamLower = normalizedVisualObs.visible_contamination.toLowerCase();
+      const contamScore = contamLower.includes('low') ? 25 : contamLower.includes('medium') ? 15 : 0;
+
+      const fungalLower = normalizedVisualObs.fungal_growth.toLowerCase();
+      const fungalDetected = fungalLower.includes('detect') && !fungalLower.includes('not');
+
+      let moistureScore = null;
+      let completeness = 80;
+      let score = 0;
+
+      if (moist !== null) {
+        completeness = 100;
+        moistureScore = moist <= 15.0 ? 20 : (moist <= 22.0 ? 14 : 5);
+        score = visualScore + damageScore + contamScore + moistureScore;
+      } else {
+        const availableSum = visualScore + damageScore + contamScore;
+        score = Math.round((availableSum / 80) * 100);
+      }
+
+      let gradeCode = 'A';
+      if (fungalDetected || contamLower.includes('high')) {
+        gradeCode = 'C';
+      } else if (score >= 80) {
+        gradeCode = 'A';
+      } else if (score >= 60) {
+        gradeCode = 'B';
+      } else {
+        gradeCode = 'C';
+      }
+
+      const grade = gradeCode === 'A'
+        ? 'Grade A (High Quality)'
+        : gradeCode === 'B'
+          ? 'Grade B (Medium Quality)'
+          : 'Grade C (Low Quality)';
+      const estPrice = gradeCode === 'A' ? 2.50 : gradeCode === 'B' ? 1.80 : 1.00;
 
       assessmentResult = {
         success: true,
         waste_type: effectiveWasteType,
         quality_grade: grade,
-        grade_code: isOptimal ? 'A' : (moist <= 22.0 ? 'B' : 'C'),
+        grade_code: gradeCode,
         quality_score: score,
-        assessment_completeness: moist !== null ? 100 : 80,
+        assessment_completeness: completeness,
         score_breakdown: {
-          visual_condition: { score: 30, max: 30, detail: 'Good visible surface condition' },
-          damage_assessment: { score: 25, max: 25, detail: 'Low mechanical damage' },
-          contamination_assessment: { score: 25, max: 25, detail: 'Clean, no foreign debris' },
+          visual_condition: { score: visualScore, max: 30, detail: normalizedVisualObs.visible_condition },
+          damage_assessment: { score: damageScore, max: 25, detail: normalizedVisualObs.visible_damage },
+          contamination_assessment: { score: contamScore, max: 25, detail: normalizedVisualObs.visible_contamination },
           moisture_assessment: {
-            score: isOptimal ? 20 : 12,
+            score: moistureScore,
             max: 20,
             detail: moist !== null ? `${moist}%` : 'Unknown / Not provided',
             measured_by_farmer: moist !== null,
@@ -281,15 +341,17 @@ export const assessAndSaveReport = async (req, res) => {
         recommendations: [
           {
             application: 'Mushroom Cultivation Substrate',
-            suitability_explanation: 'Optimal moisture and high fiber purity support excellent mycelium colonization.',
+            suitability_explanation: 'Suitable cellulose structure for oyster and paddy straw mushroom mycelium.',
             processing_requirements: 'Steam pasteurization and spawning.',
             warnings: 'Keep storage covered and dry.',
+            suitable: gradeCode !== 'C' && !fungalDetected,
           },
           {
             application: 'Industrial Bio-Pelletizing',
             suitability_explanation: 'High calorific biomass replacing thermal coal.',
             processing_requirements: 'Hammer-mill grinding and hydraulic pellet press.',
             warnings: 'Ensure moisture <14% before extrusion.',
+            suitable: true,
           },
         ],
         valuation: {
@@ -297,11 +359,11 @@ export const assessAndSaveReport = async (req, res) => {
           quantity_kg: qty,
           estimated_total_value: Number((estPrice * qty).toFixed(2)),
           currency: 'INR (₹)',
-          pricing_basis: `Base ${effectiveWasteType} benchmark: ₹${estPrice.toFixed(2)}/kg`,
-          price_reliability_indicator: 'High (Regional Benchmark)',
+          pricing_basis: `Base ${effectiveWasteType} benchmark: ₹${estPrice.toFixed(2)}/kg (${grade})`,
+          price_reliability_indicator: moist !== null ? 'High (All Parameters Verified)' : 'Medium (Moisture Unmeasured)',
           formula: 'Estimated Total Value = Estimated Price Per KG × Quantity',
         },
-        disclaimer: 'Quality Grade and Valuation are calculated using AgriCycle verified pricing rules.',
+        disclaimer: 'Quality Grade and Valuation are calculated from verified available measurements.',
       };
     }
 
@@ -316,8 +378,8 @@ export const assessAndSaveReport = async (req, res) => {
           image_url: finalImageUrl,
           detected_waste_type: effectiveWasteType,
           farmer_selected_waste_type: farmerSelectedWasteType || effectiveWasteType,
-          identification_confidence: visualObservations?.confidence || 0.90,
-          visual_observations: visualObservations || {},
+          identification_confidence: rawObs.confidence || 0.90,
+          visual_observations: normalizedVisualObs,
           farmer_details: farmerDetailsPayload,
           preliminary_grade: assessmentResult.grade_code || 'A',
           final_grade: assessmentResult.quality_grade,
@@ -343,7 +405,7 @@ export const assessAndSaveReport = async (req, res) => {
         detected_waste_type: effectiveWasteType,
         farmer_selected_waste_type: farmerSelectedWasteType || effectiveWasteType,
         identification_confidence: 0.92,
-        visual_observations: visualObservations || {},
+        visual_observations: normalizedVisualObs,
         farmer_details: farmerDetailsPayload,
         preliminary_grade: assessmentResult.grade_code || 'A',
         final_grade: assessmentResult.quality_grade,
@@ -495,7 +557,38 @@ export const publishListingFromAnalysis = async (req, res) => {
     const title = `${analysis.detected_waste_type} (Verified ${analysis.preliminary_grade || 'Grade A'}) Batch`;
     const pricePerKg = analysis.valuation?.estimated_price_per_kg || 2.0;
     const qty = analysis.farmer_details?.quantity_kg || 100;
-    const locationStr = analysis.farmer_details?.location || req.user.location?.address || 'Mandya, Karnataka';
+    const reqLoc = req.body?.location || {};
+    const locationStr = reqLoc.address || analysis.farmer_details?.location || req.user.location?.address || '';
+
+    let coords = null;
+    if (Array.isArray(reqLoc.coordinates) && reqLoc.coordinates.length === 2) {
+      coords = [Number(reqLoc.coordinates[0]), Number(reqLoc.coordinates[1])];
+    } else if (reqLoc.lat !== undefined && reqLoc.lat !== null && reqLoc.lng !== undefined && reqLoc.lng !== null) {
+      coords = [Number(reqLoc.lng), Number(reqLoc.lat)];
+    }
+
+    if (
+      !coords ||
+      !Number.isFinite(coords[0]) ||
+      !Number.isFinite(coords[1]) ||
+      coords[1] < -90 || coords[1] > 90 ||
+      coords[0] < -180 || coords[0] > 180 ||
+      (coords[0] === 0 && coords[1] === 0)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid GPS coordinates are required to publish a listing',
+      });
+    }
+
+    const rawFinalGrade = String(analysis.final_grade || '');
+    const normalizedListingGrade = rawFinalGrade.includes('Grade A')
+      ? 'Grade A (High)'
+      : rawFinalGrade.includes('Grade B')
+        ? 'Grade B (Medium)'
+        : rawFinalGrade.includes('Grade C')
+          ? 'Grade C (Low)'
+          : 'Pending Assessment';
 
     let listing = null;
 
@@ -510,7 +603,7 @@ export const publishListingFromAnalysis = async (req, res) => {
           availableQuantityKg: qty,
           pricePerKg,
           images: [{ url: analysis.image_url }],
-          qualityGrade: analysis.final_grade,
+          qualityGrade: normalizedListingGrade,
           moisturePercentage: analysis.farmer_details?.moisture_percentage || null,
           isVerified: true,
           verificationDetails: {
@@ -520,10 +613,10 @@ export const publishListingFromAnalysis = async (req, res) => {
           },
           location: {
             type: 'Point',
-            coordinates: [req.user.location?.lng || 76.8958, req.user.location?.lat || 12.5242],
-            address: locationStr,
-            city: req.user.location?.city || 'Mandya',
-            state: req.user.location?.state || 'Karnataka',
+            coordinates: coords,
+            address: locationStr || 'GPS Verified Location',
+            city: reqLoc.city || req.user.location?.city || '',
+            state: reqLoc.state || req.user.location?.state || 'Karnataka',
           },
           status: 'available',
         });
@@ -562,10 +655,10 @@ export const publishListingFromAnalysis = async (req, res) => {
         },
         location: {
           type: 'Point',
-          coordinates: [76.8958, 12.5242],
-          address: locationStr,
-          city: 'Mandya',
-          state: 'Karnataka',
+          coordinates: coords,
+          address: locationStr || 'GPS Verified Location',
+          city: reqLoc.city || '',
+          state: reqLoc.state || 'Karnataka',
         },
         status: 'available',
         createdAt: new Date().toISOString(),

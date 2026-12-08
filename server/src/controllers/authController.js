@@ -5,6 +5,7 @@ import { isDBConnected } from '../config/db.js';
 import { memoryStore, persistMemoryStore } from '../utils/memoryStore.js';
 import { sendWelcomeEmail, sendPasswordResetCodeEmail } from '../utils/emailService.js';
 import { getJwtSecret } from '../config/auth.js';
+import { isValidCoordinates } from '../utils/haversine.js';
 
 const PUBLIC_REGISTRATION_ROLES = new Set(['generator', 'utilizer']);
 
@@ -82,6 +83,15 @@ export const registerUser = async (req, res) => {
           });
         }
 
+        const parsedLat = location?.lat !== undefined && location?.lat !== null && location?.lat !== '' ? Number(location.lat) : null;
+        const parsedLng = location?.lng !== undefined && location?.lng !== null && location?.lng !== '' ? Number(location.lng) : null;
+        const hasValidLoc = Number.isFinite(parsedLat) && Number.isFinite(parsedLng) && !(parsedLat === 0 && parsedLng === 0);
+        const normalizedLocation = {
+          address: location?.address || '',
+          lat: hasValidLoc ? parsedLat : null,
+          lng: hasValidLoc ? parsedLng : null,
+        };
+
         const user = await User.create({
           name,
           email: normalizedEmail,
@@ -89,7 +99,7 @@ export const registerUser = async (req, res) => {
           role: role || 'generator',
           phone: '',
           organization: organization || '',
-          location: location || { address: '', lat: 0, lng: 0 },
+          location: normalizedLocation,
           welcomeEmailSent: false,
         });
 
@@ -133,6 +143,15 @@ export const registerUser = async (req, res) => {
       });
     }
 
+    const parsedLat = location?.lat !== undefined && location?.lat !== null && location?.lat !== '' ? Number(location.lat) : null;
+    const parsedLng = location?.lng !== undefined && location?.lng !== null && location?.lng !== '' ? Number(location.lng) : null;
+    const hasValidLoc = Number.isFinite(parsedLat) && Number.isFinite(parsedLng) && !(parsedLat === 0 && parsedLng === 0);
+    const normalizedLocation = {
+      address: location?.address || '',
+      lat: hasValidLoc ? parsedLat : null,
+      lng: hasValidLoc ? parsedLng : null,
+    };
+
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(password, salt);
     const newUser = {
@@ -143,7 +162,7 @@ export const registerUser = async (req, res) => {
       role: role || 'generator',
       phone: '',
       organization: organization || '',
-      location: location || { address: '', lat: 0, lng: 0 },
+      location: normalizedLocation,
       welcomeEmailSent: false,
       createdAt: new Date().toISOString(),
       matchPassword: async function (pwd) {
@@ -327,7 +346,7 @@ const sanitizePublicUser = (user) => ({
   role: user.role,
   phone: user.phone || '',
   organization: user.organization || '',
-  location: user.location || { address: '', lat: 0, lng: 0 },
+  location: user.location || { address: '', lat: null, lng: null },
   isVerified: Boolean(user.isVerified),
   createdAt: user.createdAt,
 });
@@ -349,10 +368,19 @@ export const updateProfile = async (req, res) => {
           if (phone !== undefined) user.phone = String(phone).trim();
           if (organization !== undefined) user.organization = String(organization).trim();
           if (location && typeof location === 'object') {
+            const rawLat = location.lat !== undefined ? location.lat : user.location?.lat;
+            const rawLng = location.lng !== undefined ? location.lng : user.location?.lng;
+            const nLat = rawLat !== null && rawLat !== undefined && rawLat !== '' ? Number(rawLat) : null;
+            const nLng = rawLng !== null && rawLng !== undefined && rawLng !== '' ? Number(rawLng) : null;
+            const hasValidLoc =
+              Number.isFinite(nLat) &&
+              Number.isFinite(nLng) &&
+              isValidCoordinates(nLat, nLng) &&
+              !(nLat === 0 && nLng === 0);
             user.location = {
               address: location.address ?? user.location?.address ?? '',
-              lat: location.lat !== undefined ? Number(location.lat) : (user.location?.lat ?? 0),
-              lng: location.lng !== undefined ? Number(location.lng) : (user.location?.lng ?? 0),
+              lat: hasValidLoc ? nLat : null,
+              lng: hasValidLoc ? nLng : null,
             };
           }
           await user.save();
@@ -375,10 +403,19 @@ export const updateProfile = async (req, res) => {
     if (phone !== undefined) memUser.phone = String(phone).trim();
     if (organization !== undefined) memUser.organization = String(organization).trim();
     if (location && typeof location === 'object') {
+      const rawLat = location.lat !== undefined ? location.lat : memUser.location?.lat;
+      const rawLng = location.lng !== undefined ? location.lng : memUser.location?.lng;
+      const nLat = rawLat !== null && rawLat !== undefined && rawLat !== '' ? Number(rawLat) : null;
+      const nLng = rawLng !== null && rawLng !== undefined && rawLng !== '' ? Number(rawLng) : null;
+      const hasValidLoc =
+        Number.isFinite(nLat) &&
+        Number.isFinite(nLng) &&
+        isValidCoordinates(nLat, nLng) &&
+        !(nLat === 0 && nLng === 0);
       memUser.location = {
         address: location.address ?? memUser.location?.address ?? '',
-        lat: location.lat !== undefined ? Number(location.lat) : (memUser.location?.lat ?? 0),
-        lng: location.lng !== undefined ? Number(location.lng) : (memUser.location?.lng ?? 0),
+        lat: hasValidLoc ? nLat : null,
+        lng: hasValidLoc ? nLng : null,
       };
     }
     persistMemoryStore();
@@ -546,6 +583,86 @@ export const resetPassword = async (req, res) => {
     return res.status(200).json({ success: true, message: 'Password updated successfully! You can now sign in.' });
   } catch (error) {
     return res.status(400).json({ success: false, message: 'Could not verify code or reset password' });
+  }
+};
+
+/**
+ * @desc    Reverse geocode latitude/longitude to a general place name via Nominatim
+ * @route   GET /api/auth/reverse-geocode?lat=...&lng=...
+ * @access  Public
+ */
+export const reverseGeocodeLocation = async (req, res) => {
+  try {
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+
+    if (
+      req.query.lat === undefined ||
+      req.query.lng === undefined ||
+      req.query.lat === '' ||
+      req.query.lng === '' ||
+      !isValidCoordinates(lat, lng) ||
+      (lat === 0 && lng === 0)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid lat and lng query parameters are required',
+      });
+    }
+
+    try {
+      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&addressdetails=1`;
+      const response = await fetch(url, {
+        headers: {
+          'User-Agent': 'AgriCycle-Marketplace/1.0',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(4000),
+      });
+
+      if (!response.ok) {
+        return res.status(200).json({ success: true, placeName: '', fallback: true });
+      }
+
+      const data = await response.json();
+      const addr = data?.address || {};
+      const locality =
+        addr.village ||
+        addr.town ||
+        addr.suburb ||
+        addr.city ||
+        addr.municipality ||
+        addr.county ||
+        addr.state_district;
+      const state = addr.state;
+      const country = addr.country;
+
+      const rawParts = [locality, state, country].filter(Boolean);
+      const uniqueParts = [];
+      for (const part of rawParts) {
+        if (!uniqueParts.some(p => p.toLowerCase() === String(part).toLowerCase())) {
+          uniqueParts.push(part);
+        }
+      }
+
+      const placeName = uniqueParts.slice(0, 2).join(', ') || data?.display_name || '';
+      return res.status(200).json({
+        success: true,
+        placeName,
+        address: addr,
+      });
+    } catch (_) {
+      return res.status(200).json({
+        success: true,
+        placeName: '',
+        fallback: true,
+      });
+    }
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'Reverse geocoding error',
+    });
   }
 };
 
