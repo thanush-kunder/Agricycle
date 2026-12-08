@@ -69,10 +69,13 @@ CLIP_CLASS_PROMPTS: Dict[str, List[str]] = {
         "barren dry cotton crop stems left after cotton picking",
     ],
     "non_agricultural_waste": [
-        "a photo of a plastic bottle, aluminum can, glass jar, or cardboard box",
-        "a photo of household trash, municipal garbage, metal scrap, or packaging",
-        "a photo of an everyday object, vehicle, building, person, electronics, or furniture",
-        "a photo of cooked food, a dish on a plate, green potted plant, screenshot, or diagram",
+        "a photo of a plastic bottle, aluminum can, glass jar, plastic wrap, or cardboard box",
+        "a photo of household trash, municipal garbage, metal scrap, or packaging waste",
+        "a photo of a car, vehicle, building, street, electronic device, phone, or furniture",
+        "a photo of a person, human face, portrait, animal, pet, or clothing",
+        "an anime character, cartoon illustration, digital artwork, drawing, or meme",
+        "a photo of cooked food, a meal on a plate, green potted plant, ocean beach, or mountain landscape",
+        "a computer screenshot, document page with text, diagram, logo, or solid color graphic",
     ],
 }
 
@@ -221,30 +224,51 @@ class ZeroShotClipClassifier:
         is_non_ag = top_class == "non_agricultural_waste"
         non_ag_idx = self.class_names.index("non_agricultural_waste")
         non_ag_prob = float(probs[non_ag_idx])
-        verified = (not is_non_ag) and (top_prob >= 0.25) and (top_prob > non_ag_prob + 0.05)
+        top_sim = float(raw_sims[top_idx])
+        verified = (
+            (not is_non_ag)
+            and (top_sim >= 0.0)
+            and (top_prob >= 0.25)
+            and (top_prob > non_ag_prob + 0.05)
+        )
 
-        if is_non_ag:
+        if is_non_ag or top_sim < -0.005:
             outcome = "REJECTED"
-            reason = (
-                f"Zero-shot SigLIP identified non-agricultural content / unrelated object "
-                f"(confidence {top_prob:.2%}). Only crop residues are accepted."
-            )
+            detected_class = "non_agricultural_waste"
+            display_name = CLASS_TO_VERIFY_NAME["non_agricultural_waste"]
+            platform_waste_type = CLASS_TO_ANALYZE_NAME["non_agricultural_waste"]
+            if is_non_ag:
+                reason = (
+                    f"Zero-shot SigLIP identified non-agricultural content / unrelated object "
+                    f"(confidence {top_prob:.2%}). Only crop residues are accepted."
+                )
+            else:
+                reason = (
+                    "Image does not match any recognized agricultural crop residue "
+                    f"(visual similarity too low: {top_sim:.3f}). Only genuine crop residues are accepted."
+                )
         elif not verified:
             outcome = "UNCERTAIN"
+            detected_class = top_class
+            display_name = CLASS_TO_VERIFY_NAME[top_class]
+            platform_waste_type = CLASS_TO_ANALYZE_NAME[top_class]
             reason = (
                 f"Low visual confidence ({top_prob:.2%}, top candidate: {CLASS_TO_VERIFY_NAME[top_class]}). "
                 "Please confirm or upload a clearer photo of the agricultural residue."
             )
         else:
             outcome = "ACCEPTED"
+            detected_class = top_class
+            display_name = CLASS_TO_VERIFY_NAME[top_class]
+            platform_waste_type = CLASS_TO_ANALYZE_NAME[top_class]
             reason = f"Zero-shot SigLIP matched {CLASS_TO_VERIFY_NAME[top_class]} ({top_prob:.2%})."
 
         return {
             "outcome": outcome,
             "verified": verified,
-            "detected_class": top_class,
-            "display_name": CLASS_TO_VERIFY_NAME[top_class],
-            "platform_waste_type": CLASS_TO_ANALYZE_NAME[top_class],
+            "detected_class": detected_class,
+            "display_name": display_name,
+            "platform_waste_type": platform_waste_type,
             "confidence_score": round(top_prob, 4),
             "confidence_margin": round(margin, 4),
             "reason": reason,

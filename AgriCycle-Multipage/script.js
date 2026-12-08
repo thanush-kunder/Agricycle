@@ -2464,6 +2464,16 @@ function initListWasteForm() {
     }
   };
 
+  function clearAiAssessmentResults() {
+    window.currentVisionObservations = null;
+    window.currentAnalysisResult = null;
+    document.getElementById("step3Card")?.classList.add("hidden");
+    document.getElementById("step4Card")?.classList.add("hidden");
+    document.getElementById("finalReportBox")?.classList.add("hidden");
+    document.getElementById("aiRejectionAlert")?.classList.add("hidden");
+    document.getElementById("aiLoadingCard")?.classList.add("hidden");
+  }
+
   function setPhotoPreview(src, label) {
     activePhotoData = src;
     window.activePhotoData = src;
@@ -2479,6 +2489,7 @@ function initListWasteForm() {
     if (finalInput) finalInput.value = src;
     if (legacyUrl) legacyUrl.value = src;
 
+    clearAiAssessmentResults();
     dismissCameraAlert();
   }
 
@@ -2514,6 +2525,7 @@ function initListWasteForm() {
     if (camInput) camInput.value = "";
     if (urlInput) urlInput.value = "";
 
+    clearAiAssessmentResults();
     showToast("Photo removed.", "info");
   };
 
@@ -2896,16 +2908,15 @@ function initListWasteForm() {
     const flowBar = document.getElementById("aiFlowProgressBar");
     const step3Card = document.getElementById("step3Card");
     const step4Card = document.getElementById("step4Card");
-    const rejectionAlertInit = document.getElementById("aiRejectionAlert");
+    const finalReportBox = document.getElementById("finalReportBox");
 
-    if (step3Card) step3Card.classList.add("hidden");
-    if (step4Card) step4Card.classList.add("hidden");
-    if (rejectionAlertInit) rejectionAlertInit.classList.add("hidden");
+    clearAiAssessmentResults();
     if (loadingCard) loadingCard.classList.remove("hidden");
     if (flowBar) flowBar.style.width = "30%";
     loadingCard?.scrollIntoView({ behavior: "smooth", block: "center" });
 
     let visionResult = null;
+    let backendError = null;
 
     try {
       if (flowBar) flowBar.style.width = "65%";
@@ -2914,7 +2925,7 @@ function initListWasteForm() {
         headers: getJsonAuthHeaders(),
         body: JSON.stringify({
           imageBase64: photoToUse.startsWith("data:") ? photoToUse : "",
-          imageUrl: photoToUse.startsWith("http") ? photoToUse : ""
+          imageUrl: (photoToUse.startsWith("http") || photoToUse.startsWith("/")) ? photoToUse : ""
         })
       });
 
@@ -2948,9 +2959,18 @@ function initListWasteForm() {
             };
           }
         }
+      } else {
+        const errBody = await resp.json().catch(() => ({}));
+        backendError = errBody.message || `AI vision request failed (${resp.status}).`;
       }
     } catch (err) {
       console.warn("Backend vision API call offline, falling back to heuristic CV:", err);
+    }
+
+    if (backendError) {
+      if (loadingCard) loadingCard.classList.add("hidden");
+      showToast(backendError, "error");
+      return;
     }
 
     if (!visionResult) {
@@ -2967,25 +2987,33 @@ function initListWasteForm() {
       const rejectionAlert = document.getElementById("aiRejectionAlert");
       const select = document.getElementById("aiDetectedCategorySelect");
 
-      if (select) {
-        if (!isRejected) {
-          const target = visionResult.wasteType || "Rice Straw";
-          for (let i = 0; i < select.options.length; i++) {
-            if (select.options[i].value.toLowerCase() === target.toLowerCase() || target.toLowerCase().includes(select.options[i].value.toLowerCase())) {
-              select.selectedIndex = i;
-              break;
-            }
-          }
-        }
-      }
+      if (isRejected) {
+        window.currentVisionObservations = null;
+        window.currentAnalysisResult = null;
+        if (step3Card) step3Card.classList.add("hidden");
+        if (step4Card) step4Card.classList.add("hidden");
+        if (finalReportBox) finalReportBox.classList.add("hidden");
 
-      if (rejectionAlert) {
-        if (isRejected) {
+        if (rejectionAlert) {
           const warnMsg = (visionResult.warnings && visionResult.warnings[0]) || "Non-agricultural or unrelated object detected. Please upload a clear photograph of genuine crop residue.";
           rejectionAlert.innerHTML = `<strong>⚠️ Non-Agricultural / Invalid Image Rejected:</strong> ${escapeHtml(warnMsg)}`;
           rejectionAlert.classList.remove("hidden");
-        } else {
-          rejectionAlert.classList.add("hidden");
+          rejectionAlert.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+
+        showToast("Non-agricultural image detected — please upload genuine crop residue.", "error");
+        return;
+      }
+
+      if (rejectionAlert) rejectionAlert.classList.add("hidden");
+
+      if (select) {
+        const target = visionResult.wasteType || "Rice Straw";
+        for (let i = 0; i < select.options.length; i++) {
+          if (select.options[i].value.toLowerCase() === target.toLowerCase() || target.toLowerCase().includes(select.options[i].value.toLowerCase())) {
+            select.selectedIndex = i;
+            break;
+          }
         }
       }
 
@@ -3019,17 +3047,10 @@ function initListWasteForm() {
       if (obsFungal) obsFungal.textContent = obs.fungalGrowth || "Not visibly detected";
 
       if (step3Card) step3Card.classList.remove("hidden");
-      if (step4Card) {
-        if (isRejected) step4Card.classList.add("hidden");
-        else step4Card.classList.remove("hidden");
-      }
+      if (step4Card) step4Card.classList.remove("hidden");
 
       step3Card?.scrollIntoView({ behavior: "smooth", block: "start" });
-      if (isRejected) {
-        showToast("Non-agricultural image detected — please upload genuine crop residue.", "error");
-      } else {
-        showToast(`AI Vision Analysis Complete: ${visionResult.wasteType} identified!`, "success");
-      }
+      showToast(`AI Vision Analysis Complete: ${visionResult.wasteType} identified!`, "success");
     }, 600);
   };
 
@@ -3450,14 +3471,7 @@ function initListWasteForm() {
   // 9. Reset Assessment Workflow
   window.resetAssessmentWorkflow = function() {
     if (typeof removePhoto === "function") removePhoto();
-    window.currentVisionObservations = null;
-    window.currentAnalysisResult = null;
-
-    document.getElementById("finalReportBox")?.classList.add("hidden");
-    document.getElementById("step3Card")?.classList.add("hidden");
-    document.getElementById("step4Card")?.classList.add("hidden");
-    document.getElementById("aiRejectionAlert")?.classList.add("hidden");
-    document.getElementById("aiLoadingCard")?.classList.add("hidden");
+    clearAiAssessmentResults();
 
     const qtyInput = document.getElementById("farmerQtyInput");
     if (qtyInput) qtyInput.value = "1000";
