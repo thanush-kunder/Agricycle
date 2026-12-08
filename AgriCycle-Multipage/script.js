@@ -4877,13 +4877,11 @@ function initAdminPage() {
 }
 
 // ==========================================================================
-// 13. Global Notifications, Profile Modal, Local AI & Simple Mode Controls
+// 13. Global Notifications, Profile Modal & Options Controls
 // ==========================================================================
 function initGlobalEnhancements() {
-  // Apply saved Simple Mode
-  if (localStorage.getItem("agricycle_simple_mode") === "true") {
-    document.documentElement.setAttribute("data-simple", "true");
-  }
+  document.documentElement.removeAttribute("data-simple");
+  localStorage.removeItem("agricycle_simple_mode");
 
   // Inject Notifications Bell into topbar-actions (interior pages)
   const actionsBar = document.querySelector(".topbar .topbar-actions");
@@ -4919,7 +4917,7 @@ function initGlobalEnhancements() {
     });
   }
 
-  // Inject Profile Modal + Extra Options Menu Items (Admin link, Edit Profile, Local AI toggle, Simple Mode, Language)
+  // Inject Profile Modal + Extra Options Menu Items (Admin link, Edit Profile, Language, Contact Info)
   const optionsMenu = document.getElementById("optionsMenu");
   if (optionsMenu && !document.getElementById("optEditProfileBtn")) {
     const divider = document.createElement("div");
@@ -4944,38 +4942,6 @@ function initGlobalEnhancements() {
       window.openProfileModal?.();
     };
     optionsMenu.insertBefore(profileBtn, divider);
-
-    const isLocalAi = localStorage.getItem("agricycle_ai_backend_url") === "http://localhost:5000";
-    const localAiBtn = document.createElement("button");
-    localAiBtn.type = "button";
-    localAiBtn.className = "options-link";
-    localAiBtn.innerHTML = `<span class="opt-icon">🤖</span> <span>${isLocalAi ? "AgriBot: Local (5000)" : "AgriBot: Shared Cloud"}</span>`;
-    localAiBtn.onclick = () => {
-      if (localStorage.getItem("agricycle_ai_backend_url") === "http://localhost:5000") {
-        localStorage.removeItem("agricycle_ai_backend_url");
-        localAiBtn.querySelector("span:last-child").textContent = "AgriBot: Shared Cloud";
-        showToast("AgriBot switched to Shared Cloud backend.", "info");
-      } else {
-        localStorage.setItem("agricycle_ai_backend_url", "http://localhost:5000");
-        localAiBtn.querySelector("span:last-child").textContent = "AgriBot: Local (5000)";
-        showToast("AgriBot switched to Local Backend (http://localhost:5000).", "success");
-      }
-    };
-    optionsMenu.insertBefore(localAiBtn, divider);
-
-    const simpleBtn = document.createElement("button");
-    simpleBtn.type = "button";
-    simpleBtn.className = "options-link";
-    const isSimple = localStorage.getItem("agricycle_simple_mode") === "true";
-    simpleBtn.innerHTML = `<span class="opt-icon">✨</span> <span>${isSimple ? "Simple Mode: ON" : "Simple Mode: OFF"}</span>`;
-    simpleBtn.onclick = () => {
-      const next = localStorage.getItem("agricycle_simple_mode") !== "true";
-      localStorage.setItem("agricycle_simple_mode", String(next));
-      document.documentElement.setAttribute("data-simple", String(next));
-      simpleBtn.querySelector("span:last-child").textContent = next ? "Simple Mode: ON" : "Simple Mode: OFF";
-      showToast(`Farmer Simple Mode ${next ? "enabled" : "disabled"}.`, "info");
-    };
-    optionsMenu.insertBefore(simpleBtn, divider);
 
     const langs = ["en", "kn", "hi"];
     const langLabels = { en: "🌐 Lang: English", kn: "🌐 ಭಾಷೆ: ಕನ್ನಡ", hi: "🌐 भाषा: हिंदी" };
