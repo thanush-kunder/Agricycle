@@ -415,7 +415,12 @@
       <a href="dashboard.html">Dashboard</a>
       <a href="impact.html">Impact</a>
     </nav>
-    <div class="topbar-actions">
+    <div class="topbar-actions" style="display:flex;align-items:center;gap:8px">
+      <select id="globalLangSelect" aria-label="Select Language" style="padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font-size:12px;font-weight:700;cursor:pointer">
+        <option value="en">🌐 English</option>
+        <option value="kn">🌐 ಕನ್ನಡ</option>
+        <option value="hi">🌐 हिंदी</option>
+      </select>
       <a class="btn btn-outline btn-sm" href="home.html">Explore Platform as Guest ↗</a>
     </div>
   </header>
@@ -589,22 +594,44 @@
         <div class="form-group-modal" style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
           <div>
             <label for="regDistrict">District / Region *</label>
-            <select id="regDistrict" required>
-              <option value="Mandya" selected>Mandya</option>
-              <option value="Udupi">Udupi</option>
-              <option value="Belagavi">Belagavi</option>
-              <option value="Dharwad">Dharwad</option>
-              <option value="Mysuru">Mysuru</option>
-              <option value="Bengaluru Rural">Bengaluru Rural</option>
-              <option value="Shivamogga">Shivamogga</option>
-              <option value="Tumakuru">Tumakuru</option>
-              <option value="Other">Other District</option>
+            <select id="regDistrict" required onchange="toggleRegOtherLocation()">
+              <option value="Udupi, Karnataka">Udupi</option>
+              <option value="Mandya, Karnataka">Mandya</option>
+              <option value="Belagavi, Karnataka">Belagavi</option>
+              <option value="Dharwad, Karnataka">Dharwad</option>
+              <option value="Mysuru, Karnataka">Mysuru</option>
+              <option value="Bengaluru Rural, Karnataka">Bengaluru Rural</option>
+              <option value="Shivamogga, Karnataka">Shivamogga</option>
+              <option value="Tumakuru, Karnataka">Tumakuru</option>
+              <option value="Karwar, Karnataka">Karwar / Uttara Kannada</option>
+              <option value="Other">Other (Enter manually)</option>
             </select>
           </div>
           <div>
             <label for="regPassword">Password *</label>
             <input type="password" id="regPassword" placeholder="Create password" required>
           </div>
+        </div>
+
+        <div class="form-group-modal" id="regOtherLocationFields" style="display: none; grid-template-columns: 1fr 1fr; gap: 12px;">
+          <div>
+            <label for="regCustomDistrict">District Name *</label>
+            <input type="text" id="regCustomDistrict" placeholder="e.g. Kodagu, Pune">
+          </div>
+          <div>
+            <label for="regCustomPlace">Place / Town / Village *</label>
+            <input type="text" id="regCustomPlace" placeholder="e.g. Madikeri, Kothrud">
+          </div>
+        </div>
+
+        <div class="form-group-modal">
+          <label>Device GPS Location (for accurate distance matching)</label>
+          <div style="display:flex;gap:8px;align-items:center">
+            <button type="button" class="btn btn-outline btn-sm" id="regUseGpsBtn" onclick="captureRegGps()" style="white-space:nowrap">📍 Capture My GPS</button>
+            <span id="regGpsStatus" style="font-size:12px;color:var(--muted)">Optional now; required for distance calculation.</span>
+          </div>
+          <input type="hidden" id="regLat" value="">
+          <input type="hidden" id="regLng" value="">
         </div>
 
         <button type="submit" class="btn btn-green" style="width: 100%; padding: 13px; font-size: 14px; font-weight: 700; border-radius: 10px; margin-top: 10px;">
@@ -653,6 +680,7 @@
   <div class="toast" id="toast" role="status"></div>
 
   <script src="config.js"></script>
+  <script src="i18n.js"></script>
   <script src="script.js"></script>
   <script>
     // Role selection handler
@@ -754,6 +782,12 @@
         const userRole = authUser.role || (role === "farmer" ? "generator" : "utilizer");
         const isAdmin = userRole === "admin";
         const isFarmer = userRole === "generator";
+        const rawLat = authUser.location?.lat;
+        const rawLng = authUser.location?.lng;
+        const nLat = rawLat !== null && rawLat !== undefined && rawLat !== "" ? Number(rawLat) : null;
+        const nLng = rawLng !== null && rawLng !== undefined && rawLng !== "" ? Number(rawLng) : null;
+        const hasValidLoc = Number.isFinite(nLat) && Number.isFinite(nLng) && !(nLat === 0 && nLng === 0);
+
         const loggedUser = {
           id: authUser._id,
           name: authUser.name || enteredName || (isAdmin ? "Platform Admin" : isFarmer ? "Farmer" : "Customer"),
@@ -764,9 +798,9 @@
               ? `🌾 Farmer (${authUser.name || enteredName})`
               : `🛒 Customer (${authUser.name || enteredName})`,
           organization: authUser.organization || "",
-          location: authUser.location?.address || (isFarmer ? "Mandya, Karnataka" : "Mysore, Karnataka"),
-          lat: authUser.location?.lat || (isFarmer ? 12.5242 : 12.2958),
-          lng: authUser.location?.lng || (isFarmer ? 76.8958 : 76.6394),
+          location: authUser.location?.address || "",
+          lat: hasValidLoc ? nLat : null,
+          lng: hasValidLoc ? nLng : null,
           phone: authUser.phone || identifier,
           email: authUser.email
         };
@@ -826,7 +860,7 @@
         if (statusBox) {
           statusBox.classList.remove("hidden");
           if (data.emailStatus?.delivered) {
-            statusBox.innerHTML = `✅ 6-digit verification code sent to <b>${email}</b>. Check your inbox!`;
+            statusBox.innerHTML = `✅ 6-digit verification code sent to <b>${email}</b>. Enter the code from your inbox below.`;
           } else {
             const previewLink = data.emailStatus?.previewUrl
               ? ` • <a href="${data.emailStatus.previewUrl}" target="_blank" style="color:var(--green);font-weight:700">Open Email Preview ↗</a>`
@@ -893,6 +927,89 @@
       document.getElementById("createAccountModal").classList.remove("active");
     }
 
+    function toggleRegOtherLocation() {
+      const sel = document.getElementById("regDistrict");
+      const box = document.getElementById("regOtherLocationFields");
+      const distIn = document.getElementById("regCustomDistrict");
+      const placeIn = document.getElementById("regCustomPlace");
+      if (!sel || !box) return;
+      const isOther = sel.value === "Other";
+      box.style.display = isOther ? "grid" : "none";
+      if (distIn) distIn.required = isOther;
+      if (placeIn) placeIn.required = isOther;
+    }
+
+    function captureRegGps() {
+      const statusEl = document.getElementById("regGpsStatus");
+      const latEl = document.getElementById("regLat");
+      const lngEl = document.getElementById("regLng");
+      if (!navigator.geolocation) {
+        if (statusEl) statusEl.textContent = "Geolocation not supported by this browser.";
+        showToast("Geolocation is not supported by your browser.", "error");
+        return;
+      }
+      if (statusEl) statusEl.textContent = "Detecting device GPS...";
+      navigator.geolocation.getCurrentPosition(
+        async pos => {
+          const lat = Number(pos.coords.latitude);
+          const lng = Number(pos.coords.longitude);
+          if (latEl) latEl.value = String(lat);
+          if (lngEl) lngEl.value = String(lng);
+
+          let placeName = "";
+          let geoAddr = {};
+          try {
+            const apiBase = (typeof window.getAgriCycleApiBase === "function" ? window.getAgriCycleApiBase() : (window.location.port === "5000" ? "" : "http://localhost:5000"));
+            const geoRes = await fetch(`${apiBase}/api/auth/reverse-geocode?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`);
+            if (geoRes.ok) {
+              const geoData = await geoRes.json();
+              placeName = geoData?.placeName || "";
+              geoAddr = geoData?.address || {};
+            }
+          } catch (_) {}
+
+          const distEl = document.getElementById("regDistrict");
+          if (distEl && placeName) {
+            const matchedOpt = Array.from(distEl.options || []).find(
+              opt => opt.value !== "Other" && placeName.toLowerCase().includes(opt.value.split(",")[0].toLowerCase())
+            );
+            if (matchedOpt) {
+              distEl.value = matchedOpt.value;
+              toggleRegOtherLocation();
+            } else {
+              distEl.value = "Other";
+              toggleRegOtherLocation();
+              const customDistEl = document.getElementById("regCustomDistrict");
+              const customPlaceEl = document.getElementById("regCustomPlace");
+              const dName = geoAddr.state_district || geoAddr.county || geoAddr.state || placeName;
+              const pName = geoAddr.village || geoAddr.town || geoAddr.suburb || geoAddr.city || placeName;
+              if (customDistEl) customDistEl.value = dName;
+              if (customPlaceEl) customPlaceEl.value = pName;
+            }
+          }
+          if (statusEl) {
+            statusEl.style.color = "var(--green)";
+            statusEl.textContent = placeName
+              ? `✓ ${placeName} (${lat.toFixed(4)}, ${lng.toFixed(4)})`
+              : `✓ GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+          }
+          showToast(placeName ? `Location captured: ${placeName}` : "GPS coordinates captured!", "success");
+        },
+        err => {
+          if (latEl) latEl.value = "";
+          if (lngEl) lngEl.value = "";
+          if (statusEl) {
+            statusEl.style.color = "#b91c1c";
+            statusEl.textContent = err?.code === 1
+              ? "GPS permission denied."
+              : "Unable to capture GPS location.";
+          }
+          showToast("Could not capture GPS location.", "error");
+        },
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+      );
+    }
+
     // Submit Create Account - SAVES TO BACKEND WITH JWT
     async function submitCreateAccount(event) {
       event.preventDefault();
@@ -900,7 +1017,16 @@
       const email = document.getElementById("regEmail").value.trim().toLowerCase();
       const password = document.getElementById("regPassword").value;
       const role = document.getElementById("regRole").value;
-      const district = document.getElementById("regDistrict").value;
+      let district = document.getElementById("regDistrict").value;
+      if (district === "Other") {
+        const customDist = document.getElementById("regCustomDistrict")?.value.trim();
+        const customPlace = document.getElementById("regCustomPlace")?.value.trim();
+        if (!customDist || !customPlace) {
+          showToast("Please enter both your district and place name.", "error");
+          return;
+        }
+        district = `${customPlace}, ${customDist}`;
+      }
       const submitBtn = event.target.querySelector("button[type='submit']");
 
       if (!name || !email || !password) {
@@ -925,12 +1051,22 @@
       submitBtn.textContent = "Registering on server...";
 
       try {
+        const rawRegLat = document.getElementById("regLat")?.value;
+        const rawRegLng = document.getElementById("regLng")?.value;
+        const regLat = rawRegLat !== "" && rawRegLat !== undefined ? Number(rawRegLat) : null;
+        const regLng = rawRegLng !== "" && rawRegLng !== undefined ? Number(rawRegLng) : null;
+        const hasRegCoords = Number.isFinite(regLat) && Number.isFinite(regLng) && !(regLat === 0 && regLng === 0);
+
         const payload = {
           name: name,
           email: email,
           password: password,
           role: role === "farmer" ? "generator" : "utilizer",
-          location: { address: `${district}, Karnataka`, lat: 12.5242, lng: 76.8958 }
+          location: {
+            address: district,
+            lat: hasRegCoords ? regLat : null,
+            lng: hasRegCoords ? regLng : null
+          }
         };
 
         const apiBase = (typeof window.getAgriCycleApiBase === "function" ? window.getAgriCycleApiBase() : (window.location.port === "5000" ? "" : "http://localhost:5000"));

@@ -20,12 +20,17 @@ const listingSchema = new mongoose.Schema(
       enum: {
         values: [
           'Paddy Straw',
+          'Rice Straw',
           'Coconut Husk',
           'Sugarcane Bagasse',
           'Areca Leaf',
           'Cotton Stalk',
           'Corn Stover',
+          'Corn Stalks',
           'Wheat Straw',
+          'Groundnut Shells',
+          'Banana Waste',
+          'Other Agricultural Residues',
           'Other',
         ],
         message: '{VALUE} is not a supported crop residue type',
