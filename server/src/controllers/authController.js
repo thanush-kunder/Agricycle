@@ -480,7 +480,9 @@ export const forgotPassword = async (req, res) => {
       success: true,
       message: emailStatus.delivered
         ? `6-digit verification code sent to ${user.email}`
-        : `Verification code generated for ${user.email}.`,
+        : emailStatus.error
+          ? `Could not send verification email (${emailStatus.error}).`
+          : `Verification code generated for ${user.email}.`,
       emailStatus,
       ...(emailStatus.delivered || process.env.NODE_ENV === 'production' ? {} : { devCode: code }),
     });

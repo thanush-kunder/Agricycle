@@ -5,14 +5,47 @@ import nodemailer from 'nodemailer';
  * Handles transactional email notifications (Welcome on Sign-Up, Exchange alerts, etc.)
  */
 
-/**
- * Check if real SMTP credentials are configured
- */
-export const isEmailConfigured = () => {
+const PLACEHOLDER_VALUES = [
+  'your_email@gmail.com',
+  'your_gmail_app_password',
+  'your_password',
+  'your_brevo_api_key',
+  'your_resend_api_key',
+  '',
+];
+
+function isRealEnvValue(val) {
+  const cleaned = String(val || '').trim();
+  const lower = cleaned.toLowerCase();
+  return Boolean(cleaned && !PLACEHOLDER_VALUES.includes(lower) && !lower.startsWith('your_'));
+}
+
+function normalizeSmtpPass(host, rawPass) {
+  const cleaned = String(rawPass || '').trim();
+  if (String(host || '').toLowerCase().includes('gmail')) {
+    return cleaned.replace(/\s+/g, '');
+  }
+  return cleaned;
+}
+
+export const isSmtpConfigured = () => {
   const user = (process.env.EMAIL_USER || '').trim();
   const pass = (process.env.EMAIL_PASS || '').trim();
-  const placeholders = ['your_email@gmail.com', 'your_gmail_app_password', 'your_password', ''];
-  return Boolean(user && pass && !placeholders.includes(user) && !placeholders.includes(pass));
+  return isRealEnvValue(user) && isRealEnvValue(pass);
+};
+
+export const getHttpsEmailProvider = () => {
+  if (isRealEnvValue(process.env.BREVO_API_KEY)) return 'brevo';
+  if (isRealEnvValue(process.env.RESEND_API_KEY)) return 'resend';
+  if (isRealEnvValue(process.env.EMAIL_WEBHOOK_URL)) return 'webhook';
+  return null;
+};
+
+/**
+ * Check if real SMTP credentials or HTTPS email provider credentials are configured
+ */
+export const isEmailConfigured = () => {
+  return isSmtpConfigured() || Boolean(getHttpsEmailProvider());
 };
 
 /**
@@ -27,9 +60,12 @@ const createTransporter = () => {
     host,
     port,
     secure,
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
     auth: {
-      user: process.env.EMAIL_USER,
-      pass: process.env.EMAIL_PASS,
+      user: (process.env.EMAIL_USER || '').trim(),
+      pass: normalizeSmtpPass(host, process.env.EMAIL_PASS),
     },
     tls: {
       rejectUnauthorized: false, // Prevents self-signed cert blocks in local/dev
@@ -190,23 +226,134 @@ const getWelcomeEmailHtml = ({ name, email, role, organization }) => {
   `;
 };
 
+function parseSenderIdentity(fromHeader) {
+  const raw = String(fromHeader || '').trim();
+  const angleMatch = raw.match(/^(.*?)\s*<([^>]+)>$/);
+  if (angleMatch) {
+    return {
+      name: angleMatch[1].replace(/^["']|["']$/g, '').trim() || 'AgriCycle Exchange',
+      email: angleMatch[2].trim(),
+    };
+  }
+  const fallbackEmail = (process.env.EMAIL_USER || 'no-reply@agricycle.in').trim();
+  return {
+    name: 'AgriCycle Exchange',
+    email: raw.includes('@') ? raw : fallbackEmail,
+  };
+}
+
+async function deliverViaHttps({ provider, from, to, subject, text, html, label }) {
+  if (provider === 'brevo') {
+    const sender = parseSenderIdentity(from);
+    const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'api-key': process.env.BREVO_API_KEY.trim(),
+      },
+      body: JSON.stringify({
+        sender,
+        to: [{ email: to }],
+        subject,
+        htmlContent: html || text,
+        textContent: text,
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(body.message || `Brevo API error (${resp.status})`);
+    }
+    console.log(`[Email Service] ✅ ${label} delivered via Brevo HTTPS to ${to} (MessageId: ${body.messageId || 'ok'})`);
+    return { success: true, delivered: true, provider: 'brevo', messageId: body.messageId || 'brevo' };
+  }
+
+  if (provider === 'resend') {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.RESEND_API_KEY.trim()}`,
+      },
+      body: JSON.stringify({
+        from,
+        to: [to],
+        subject,
+        html: html || text,
+        text,
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(body.message || body.name || `Resend API error (${resp.status})`);
+    }
+    console.log(`[Email Service] ✅ ${label} delivered via Resend HTTPS to ${to} (MessageId: ${body.id || 'ok'})`);
+    return { success: true, delivered: true, provider: 'resend', messageId: body.id || 'resend' };
+  }
+
+  if (provider === 'webhook') {
+    const webhookUrl = process.env.EMAIL_WEBHOOK_URL.trim();
+    const webhookSecret = (process.env.EMAIL_WEBHOOK_SECRET || '').trim();
+    const resp = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      redirect: 'follow',
+      body: JSON.stringify({
+        to,
+        subject,
+        text,
+        html,
+        from,
+        ...(webhookSecret ? { secret: webhookSecret } : {}),
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const rawText = await resp.text();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch (_) {}
+    if (!resp.ok || parsed?.ok === false || parsed?.success === false) {
+      throw new Error(parsed?.error || parsed?.message || `Email webhook error (${resp.status})`);
+    }
+    console.log(`[Email Service] ✅ ${label} delivered via Email Webhook to ${to}`);
+    return { success: true, delivered: true, provider: 'webhook', messageId: parsed?.messageId || 'webhook' };
+  }
+
+  throw new Error(`Unsupported HTTPS email provider: ${provider}`);
+}
+
 /**
  * Shared email delivery helper:
- * - Uses configured Gmail/SMTP credentials when EMAIL_USER & EMAIL_PASS are set in server/.env.
- * - Otherwise uses Ethereal test SMTP (when online) so a real preview link is generated without failing.
+ * - Prefers HTTPS providers (BREVO_API_KEY, RESEND_API_KEY, EMAIL_WEBHOOK_URL) because port 443 works on Render free tier.
+ * - Falls back to Nodemailer SMTP when EMAIL_USER & EMAIL_PASS are configured.
+ * - Otherwise uses Ethereal test SMTP (when online) so a preview link is returned without failing.
  */
-async function deliverEmail({ to, subject, text, html, label = 'Email' }) {
+export async function deliverEmail({ to, subject, text, html, label = 'Email' }) {
   const from = process.env.EMAIL_FROM || `"AgriCycle Exchange" <${process.env.EMAIL_USER || 'no-reply@agricycle.in'}>`;
+  const httpsProvider = getHttpsEmailProvider();
 
-  if (isEmailConfigured()) {
+  if (httpsProvider) {
+    try {
+      return await deliverViaHttps({ provider: httpsProvider, from, to, subject, text, html, label });
+    } catch (error) {
+      console.error(`[Email Service] ⚠️ HTTPS (${httpsProvider}) failed for ${label} to ${to}:`, error.message);
+      if (!isSmtpConfigured()) {
+        return { success: false, delivered: false, configured: true, provider: httpsProvider, error: error.message };
+      }
+    }
+  }
+
+  if (isSmtpConfigured()) {
     try {
       const transporter = createTransporter();
       const info = await transporter.sendMail({ from, to, subject, text, html });
       console.log(`[Email Service] ✅ ${label} delivered to ${to} (MessageId: ${info.messageId})`);
-      return { success: true, delivered: true, messageId: info.messageId };
+      return { success: true, delivered: true, provider: 'smtp', messageId: info.messageId };
     } catch (error) {
       console.error(`[Email Service] ⚠️ Failed to deliver ${label} to ${to}:`, error.message);
-      return { success: false, delivered: false, error: error.message };
+      return { success: false, delivered: false, configured: true, provider: 'smtp', error: error.message };
     }
   }
 

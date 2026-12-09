@@ -857,21 +857,27 @@
           showToast(data.message || "Could not send verification code.", "error");
           return;
         }
+        const esc = typeof escapeHtml === "function"
+          ? escapeHtml
+          : (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
         if (statusBox) {
           statusBox.classList.remove("hidden");
           if (data.emailStatus?.delivered) {
-            statusBox.innerHTML = `✅ 6-digit verification code sent to <b>${email}</b>. Enter the code from your inbox below.`;
+            statusBox.innerHTML = `✅ 6-digit verification code sent to <b>${esc(email)}</b>. Enter the code from your inbox below.`;
+          } else if (data.emailStatus?.error) {
+            const devHint = data.devCode ? ` Local test code: <b>${esc(data.devCode)}</b>.` : "";
+            statusBox.innerHTML = `⚠️ Email delivery failed: <b>${esc(data.emailStatus.error)}</b>. If hosted on Render free tier (which blocks SMTP ports 465/587), configure <code>BREVO_API_KEY</code>, <code>RESEND_API_KEY</code>, or <code>EMAIL_WEBHOOK_URL</code> over HTTPS.${devHint}`;
           } else {
             const previewLink = data.emailStatus?.previewUrl
               ? ` • <a href="${data.emailStatus.previewUrl}" target="_blank" style="color:var(--green);font-weight:700">Open Email Preview ↗</a>`
               : "";
-            statusBox.innerHTML = `📧 SMTP not configured in <code>server/.env</code>. Test code: <b>${data.devCode || "check server logs"}</b>${previewLink}`;
+            statusBox.innerHTML = `📧 SMTP not configured in <code>server/.env</code>. Test code: <b>${esc(data.devCode || "check server logs")}</b>${previewLink}`;
           }
         }
         if (data.devCode) {
           document.getElementById("resetCodeInput").value = data.devCode;
         }
-        showToast(data.message || "Verification code sent!", "success");
+        showToast(data.message || "Verification code sent!", data.emailStatus?.error ? "error" : "success");
       } catch (_) {
         if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = "1. Send Verification Code"; }
         showToast("Backend unreachable for password reset.", "error");

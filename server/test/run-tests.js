@@ -25,6 +25,7 @@ import app from '../src/server.js';
 import { getJwtSecret } from '../src/config/auth.js';
 import { isDBConnected } from '../src/config/db.js';
 import { memoryStore } from '../src/utils/memoryStore.js';
+import { isEmailConfigured, getHttpsEmailProvider, deliverEmail } from '../src/utils/emailService.js';
 import { calculateHaversineDistance, isValidCoordinates, extractCoordinates, formatDistance } from '../src/utils/haversine.js';
 import {
   calcDistanceScore,
@@ -566,6 +567,75 @@ await itAsync('should enforce CORS allowlist in production mode', async () => {
     process.env.NODE_ENV = prevEnv;
     if (prevOrigins === undefined) delete process.env.ALLOWED_ORIGINS;
     else process.env.ALLOWED_ORIGINS = prevOrigins;
+  }
+});
+
+await itAsync('should deliver email via HTTPS webhook fallback and surface provider errors', async () => {
+  const prevKeys = ['EMAIL_USER', 'EMAIL_PASS', 'BREVO_API_KEY', 'RESEND_API_KEY', 'EMAIL_WEBHOOK_URL', 'EMAIL_WEBHOOK_SECRET'];
+  const backup = Object.fromEntries(prevKeys.map(k => [k, process.env[k]]));
+  let capturedPayload = null;
+  let shouldFail = false;
+
+  const mockWebhook = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', chunk => { raw += chunk; });
+    req.on('end', () => {
+      capturedPayload = JSON.parse(raw || '{}');
+      res.setHeader('Content-Type', 'application/json');
+      if (shouldFail) {
+        res.statusCode = 502;
+        res.end(JSON.stringify({ ok: false, error: 'Mock webhook rejected' }));
+      } else {
+        res.statusCode = 200;
+        res.end(JSON.stringify({ ok: true, messageId: 'mock-msg-1' }));
+      }
+    });
+  });
+
+  await new Promise(resolve => mockWebhook.listen(0, '127.0.0.1', resolve));
+  const { port } = mockWebhook.address();
+
+  try {
+    prevKeys.forEach(k => delete process.env[k]);
+    assert.equal(isEmailConfigured(), false);
+    assert.equal(getHttpsEmailProvider(), null);
+
+    process.env.EMAIL_WEBHOOK_URL = `http://127.0.0.1:${port}/send`;
+    process.env.EMAIL_WEBHOOK_SECRET = 'test-secret';
+    assert.equal(isEmailConfigured(), true);
+    assert.equal(getHttpsEmailProvider(), 'webhook');
+
+    const okRes = await deliverEmail({
+      to: 'farmer@example.com',
+      subject: 'Test Code',
+      text: 'Code: 123456',
+      html: '<p>Code: 123456</p>',
+      label: 'Test email',
+    });
+    assert.equal(okRes.success, true);
+    assert.equal(okRes.delivered, true);
+    assert.equal(okRes.provider, 'webhook');
+    assert.equal(capturedPayload.to, 'farmer@example.com');
+    assert.equal(capturedPayload.secret, 'test-secret');
+
+    shouldFail = true;
+    const errRes = await deliverEmail({
+      to: 'farmer@example.com',
+      subject: 'Test Code',
+      text: 'Code: 123456',
+      html: '<p>Code: 123456</p>',
+      label: 'Test email',
+    });
+    assert.equal(errRes.success, false);
+    assert.equal(errRes.delivered, false);
+    assert.equal(errRes.configured, true);
+    assert.equal(errRes.error, 'Mock webhook rejected');
+  } finally {
+    await new Promise(resolve => mockWebhook.close(resolve));
+    prevKeys.forEach(k => {
+      if (backup[k] === undefined) delete process.env[k];
+      else process.env[k] = backup[k];
+    });
   }
 });
 
