@@ -4,6 +4,7 @@ import path from 'path';
 import { getLivePlatformContext, getLiveMarketplaceData } from '../utils/agriKnowledgeBase.js';
 import { parseDocument } from '../utils/documentParser.js';
 import { isDBConnected } from '../config/db.js';
+import { analyzeWasteImageWithGemini } from '../utils/visionAnalyzer.js';
 
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8000';
 
@@ -986,7 +987,46 @@ export const verifyCropImage = async (req, res) => {
       console.warn('AI microservice call failed, applying robust heuristic assessment:', fetchErr.message);
     }
 
-    // Built-in verification fallback if microservice is offline
+    // Direct Gemini Vision fallback when Python ai-service is offline (e.g., Render)
+    if (!verificationResult) {
+      try {
+        let imgBuf = null;
+        let imgMime = req.file?.mimetype || 'image/jpeg';
+        if (req.file?.path && fs.existsSync(req.file.path)) {
+          imgBuf = fs.readFileSync(req.file.path);
+        } else if (imagePath && fs.existsSync(imagePath)) {
+          imgBuf = fs.readFileSync(imagePath);
+        }
+        if (imgBuf && imgBuf.length > 0) {
+          const directVision = await analyzeWasteImageWithGemini({
+            imageBuffer: imgBuf,
+            mimeType: imgMime,
+            filename,
+          });
+          if (directVision) {
+            const pGrade = directVision.visual_quality?.preliminary_grade || 'B';
+            verificationResult = {
+              success: true,
+              verified: Boolean(directVision.verified),
+              crop_detected: directVision.waste_type || 'Other Agricultural Residues',
+              quality_grade: `Grade ${pGrade}`,
+              confidence_score: Number(directVision.identification_confidence ?? 0.88),
+              verified_by: directVision.analysis_source || 'Gemini_Vision_Direct',
+              details: {
+                filename,
+                warnings: directVision.warnings || [],
+                visual_observations: directVision.visual_observations,
+                storage_recommendation: directVision.visual_quality?.description || 'Verify moisture before storage.',
+              },
+            };
+          }
+        }
+      } catch (visionErr) {
+        console.warn('Direct Gemini Vision verify fallback error:', visionErr.message);
+      }
+    }
+
+    // Built-in verification fallback if microservice and Gemini Vision are both unavailable
     if (!verificationResult) {
       verificationResult = {
         success: true,

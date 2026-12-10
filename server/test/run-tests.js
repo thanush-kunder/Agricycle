@@ -26,6 +26,7 @@ import { getJwtSecret } from '../src/config/auth.js';
 import { isDBConnected } from '../src/config/db.js';
 import { memoryStore } from '../src/utils/memoryStore.js';
 import { isEmailConfigured, getHttpsEmailProvider, deliverEmail } from '../src/utils/emailService.js';
+import { analyzeWasteImageWithGemini, parseGeminiVisionJson, normalizeVisionCategory } from '../src/utils/visionAnalyzer.js';
 import { calculateHaversineDistance, isValidCoordinates, extractCoordinates, formatDistance } from '../src/utils/haversine.js';
 import {
   calcDistanceScore,
@@ -568,6 +569,66 @@ await itAsync('should enforce CORS allowlist in production mode', async () => {
     if (prevOrigins === undefined) delete process.env.ALLOWED_ORIGINS;
     else process.env.ALLOWED_ORIGINS = prevOrigins;
   }
+});
+
+await itAsync('should classify residues and reject non-agricultural images via direct Gemini Vision helper', async () => {
+  assert.equal(normalizeVisionCategory('Coconut coir husk'), 'Coconut Husk');
+  assert.equal(normalizeVisionCategory('Non-Agricultural / Invalid Image'), 'Non-Agricultural / Invalid Image');
+
+  const sampleImg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+
+  // Without API key, returns null cleanly so existing fallback stays intact
+  const noKeyRes = await analyzeWasteImageWithGemini({
+    imageBuffer: sampleImg,
+    mimeType: 'image/jpeg',
+    filename: 'test.jpg',
+    apiKey: '',
+  });
+  assert.equal(noKeyRes, null);
+
+  // Mock Gemini Vision returning Coconut Husk
+  const validMockFetch = async () => ({
+    ok: true,
+    json: async () => ({
+      candidates: [{
+        content: {
+          parts: [{
+            text: JSON.stringify({
+              verified: true,
+              waste_type: 'Coconut Husk',
+              identification_confidence: 0.93,
+              visual_observations: { colour: 'Brown fibrous husk', visible_condition: 'Good' },
+              visual_quality: { preliminary_grade: 'A', description: 'Clean dry coconut husks.', confidence: 0.91 },
+              warnings: [],
+              recommended_next_steps: ['Confirm physical moisture %'],
+            }),
+          }],
+        },
+      }],
+    }),
+  });
+
+  const validRes = await analyzeWasteImageWithGemini({
+    imageBuffer: sampleImg,
+    mimeType: 'image/jpeg',
+    filename: 'coconut.jpg',
+    apiKey: 'AIzaSyFakeTestKey123456',
+    fetchFn: validMockFetch,
+  });
+  assert.equal(validRes.verified, true);
+  assert.equal(validRes.waste_type, 'Coconut Husk');
+  assert.equal(validRes.visual_quality.preliminary_grade, 'A');
+  assert.ok(validRes.analysis_source.startsWith('Gemini_Vision_Direct'));
+
+  // Mock Gemini Vision rejecting non-agricultural object (e.g. car/bottle)
+  const rejectParsed = parseGeminiVisionJson(
+    '```json\n{"verified":false,"waste_type":"Non-Agricultural / Invalid Image","identification_confidence":0.95,"warnings":["Detected a plastic water bottle, not crop residue."]}\n```',
+    'gemini-3-flash-preview'
+  );
+  assert.equal(rejectParsed.verified, false);
+  assert.equal(rejectParsed.waste_type, 'Non-Agricultural / Invalid Image');
+  assert.equal(rejectParsed.visual_quality.preliminary_grade, 'C');
+  assert.match(rejectParsed.warnings[0], /plastic water bottle/i);
 });
 
 await itAsync('should deliver email via HTTPS webhook fallback and surface provider errors', async () => {
