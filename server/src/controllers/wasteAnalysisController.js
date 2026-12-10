@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 import { WasteAnalysis, ReferencePrice, Listing, User } from '../models/index.js';
 import { isDBConnected } from '../config/db.js';
 import { memoryStore, persistMemoryStore } from '../utils/memoryStore.js';
+import { analyzeWasteImageWithGemini } from '../utils/visionAnalyzer.js';
 
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8000';
 const UPLOADS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../uploads');
@@ -155,10 +156,15 @@ export const analyzeWasteImage = async (req, res) => {
         aiAnalysis = await aiResponse.json();
       }
     } catch (err) {
-      console.warn('AI microservice analyze-waste offline or timed out, applying robust fallback:', err.message);
+      console.warn('AI microservice analyze-waste offline or timed out, checking direct Gemini Vision fallback:', err.message);
     }
 
-    // High-reliability fallback if microservice is offline
+    // Direct Gemini Vision fallback when Python ai-service is offline (e.g., Render deployment)
+    if (!aiAnalysis && imageBuffer && imageBuffer.length > 0) {
+      aiAnalysis = await analyzeWasteImageWithGemini({ imageBuffer, mimeType, filename });
+    }
+
+    // Baseline fallback only when both Python microservice and Gemini Vision are unavailable
     if (!aiAnalysis) {
       aiAnalysis = {
         success: true,
